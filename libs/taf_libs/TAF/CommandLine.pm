@@ -3,7 +3,7 @@ package TAF::CommandLine;
 # TAF::CommandLine
 #
 # Created: December 2025
-# Last Modified: August 2026
+# Last Modified: November 2026
 #
 # This file is part of the Test Automation Framework (TAF).
 # Copyright (c) 2025-2026 MariaDB Foundation and Jonathan "jeb" Miller
@@ -49,7 +49,7 @@ package TAF::CommandLine;
 #       names and structure.
 #     - Any new CLI option must be added here and documented in the TAF usage.
 #############################################################################
-our $VERSION = '4.0';
+our $VERSION = '5.0';
 #===============================================================================
 #                            Imports
 #===============================================================================
@@ -165,7 +165,9 @@ sub ParseCommandLineOptions {
         "ignore-running-db-process"     => \$tmp_ref->{ignore_running_db_process},
         "host:s"                        => \$tmp_ref->{host},
         "include-warmup-iteration"      => \$tmp_ref->{include_warmup_iteration},
+        "include-warmup-every-iteration"=> \$tmp_ref->{include_warmup_every_iteration},
         "instances:i"                   => \$tmp_ref->{instances},
+        "installs-to-walk:s"            => \$tmp_ref->{installs_to_walk},
         "iterations:i"                  => \$tmp_ref->{iterations},
         "java-bin:s"                    => \$tmp_ref->{java_bin},
         "jdbc-jar:s"                    => \$tmp_ref->{jdbc_jar},
@@ -249,11 +251,12 @@ sub ParseCommandLineOptions {
         #-----------------------------------------------------------------------
         # Core: Database software installation
         #-----------------------------------------------------------------------
-        "db-software-install-packages:s" => \$tmp_ref->{db_software_install_packages},
-        "db-software-install-dir:s"      => \$tmp_ref->{db_software_install_dir},
-        "db-software-install-root-dir:s" => \$tmp_ref->{db_software_install_root_dir},
-        "db-software-install"            => \$flags_ref->{db_software_install},
-        "db-software-update-install"     => \$flags_ref->{db_software_update_install},
+        "db-software-installer-replace-existing" => \$tmp_ref->{db_software_installer_replace_existing},
+        "db-software-install-packages:s"         => \$tmp_ref->{db_software_install_packages},
+        "db-software-install-dir:s"              => \$tmp_ref->{db_software_install_dir},
+        "db-software-install-root-dir:s"         => \$tmp_ref->{db_software_install_root_dir},
+        "db-software-install"                    => \$flags_ref->{db_software_install},
+        "db-software-update-install"             => \$flags_ref->{db_software_update_install},
 
         #-----------------------------------------------------------------------
         # Core: Database SSL
@@ -283,6 +286,16 @@ sub ParseCommandLineOptions {
         "exec-sql-file-after-test-setup:s"  => \$tmp_ref->{exec_sql_file_after_test_setup},
         "exec-sql-file-before-run-iter:s"   => \$tmp_ref->{exec_sql_file_before_run_iter},
         "exec-sql-file-after-run-iter:s"    => \$tmp_ref->{exec_sql_file_after_run_iter},
+
+        #-----------------------------------------------------------------------
+        # Build Commit
+        #-----------------------------------------------------------------------
+        "build-branch:s"                    => \$tmp_ref->{build_branch},
+        "build-packages-output-directory:s" => \$tmp_ref->{build_packages_output_directory},
+        "commit-build-logs-directory:s"     => \$tmp_ref->{commit_build_logs_directory},
+        "commit-build-script:s"             => \$tmp_ref->{commit_build_script},
+        "commits:s"                         => \$tmp_ref->{commits},
+        "database-source-directory:s"       => \$tmp_ref->{database_source_directory},
 
         #-----------------------------------------------------------------------
         # Profiling

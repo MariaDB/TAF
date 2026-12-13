@@ -430,9 +430,17 @@ static void sigalrm_forced_shutdown_handler(int sig)
 
   report_cumulative();
 
-  log_done();
+  /* Jeb 12/6/2026
+     Avoid logger teardown during forced shutdown.
+     log_done();
+  */
 
-  exit(2);
+  /* Jeb 12/8/2026
+     Do not exit while worker threads may still be cleaning up.
+     Return to the main thread so sb_thread_join_workers() can complete.
+     exit(2);
+  */
+  return;
 }
 #endif
 
@@ -1201,6 +1209,10 @@ static int run_test(sb_test_t *test)
   if ((err = sb_thread_join_workers()))
     return err;
 
+  /* Jeb 12.08.2026 Moved to here to remove race, and possible core*/
+  if (sb_globals.forced_shutdown_in_progress)
+    exit(2);  
+    
   sb_timer_stop(&sb_exec_timer);
   sb_timer_stop(&sb_intermediate_timer);
   sb_timer_stop(&sb_checkpoint_timer);

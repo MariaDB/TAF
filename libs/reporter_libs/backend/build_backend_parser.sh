@@ -1,10 +1,10 @@
 #!/bin/sh
 #===============================================================================
 # build_backend_parser.sh
-# TAF-Backend-Parser Version: 1.1
+# TAF-Backend-Parser Version: 1.2
 #
 # Created: May 2026
-# Last Modified: July 2026
+# Last Modified: November 2026
 #
 # This file is part of the Test Automation Framework (TAF).
 # Copyright (c) 2026 MariaDB Foundation and Jonathan "jeb" Miller
@@ -77,7 +77,7 @@ fi
 #------------------------------------------------------------------------------
 # Required runtime jars (must exist directly in backend/working/)
 #------------------------------------------------------------------------------
-JSON_JAR="$OUT/json-20260522.jar"
+JSON_JAR="$OUT/json.jar"
 JDBC_JAR="$OUT/mariadb-java-client.jar"
 
 if [ ! -f "$JSON_JAR" ]; then
@@ -111,7 +111,7 @@ javac -cp "$OUT/*" -d "$OUT" $(find "$SRC_ROOT" -name "*.java") || {
 # Generate manifest (Main-Class + Class-Path)
 #------------------------------------------------------------------------------
 echo "Main-Class: taf.backend.parser.TafBackendCli" > "$MANIFEST"
-echo "Class-Path: json-20260522.jar mariadb-java-client.jar" >> "$MANIFEST"
+echo "Class-Path: json.jar mariadb-java-client.jar" >> "$MANIFEST"
 
 #------------------------------------------------------------------------------
 # Package jar

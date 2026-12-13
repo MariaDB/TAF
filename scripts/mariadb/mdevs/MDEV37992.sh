@@ -1,4 +1,5 @@
-####################################################
+#!/bin/bash
+#############################################################################
 # MariaDB Foundation – Performance Regression Test Script
 # MDEV-37992: select with large IN-list has excessive mutex contention
 # https://jira.mariadb.org/browse/MDEV-37992
@@ -13,14 +14,10 @@
 # MDEV-37992. This test case exists thanks to Mark Callaghan, who identified
 # the workload pattern and its cross-version performance impact.
 #
-# Modify the variables below to adapt paths or versions for your environment.
-####################################################
-
-#!/bin/bash
-
+#############################################################################
 # Execute from TAF main directory: /home/jeb/taf-perl
 
-PROP="/home/jeb/taf-perl/properties/mariadb/MDEV37992.properties"
+PROP="/home/jeb/taf-perl/properties/mariadb/mdevs/MDEV37992.properties"
 OUT="mdev37992.out"
 INSTALL_DIR="/home/jeb/taf-perl/database_software_installs"
 

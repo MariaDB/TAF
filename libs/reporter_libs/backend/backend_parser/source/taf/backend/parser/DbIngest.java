@@ -207,7 +207,14 @@ public class DbIngest {
 
             cs.execute();
 
-            return cs.getLong(i - 2);
+            long testRunId = cs.getLong(i - 2);
+
+            if (cs.wasNull()) {
+                String rejectReason = cs.getString(i - 1);
+                throw new Exception("Test run rejected: " + rejectReason);
+            }
+
+            return testRunId;
         }
     }
 
@@ -285,12 +292,14 @@ public class DbIngest {
         // DB identity
         sb.append("DB_MAKER=").append(tr.dbMaker).append("|");
         sb.append("DB_ENGINE=").append(tr.dbEngine).append("|");
-        // Normalize to major only, ignore everything else (use same logic as extractMajor)
-        String major = extractMajor(tr.dbVersion);
-        sb.append("DB_VER=").append(major).append("|");
 
-
-
+        // Normalize to major.minor so releases within the same branch
+        // share a workload hash, while different branches remain distinct.
+        // Examples:
+        //   12.2.2-MariaDB -> 12.2
+        //   12.3.5-MariaDB -> 12.3
+        String majorMinor = extractMajorMinor(tr.dbVersion);
+        sb.append("DB_VER=").append(majorMinor).append("|");
 
         // Config identity
         sb.append("CFG=").append(tr.configId).append("|");
@@ -320,7 +329,7 @@ public class DbIngest {
         byte[] digest = md.digest(sb.toString().getBytes("UTF-8"));
 
         StringBuilder hex = new StringBuilder();
-        for (byte b : digest) {
+        for (byte b : dig	est) {
             hex.append(String.format("%02x", b));
         }
 
@@ -342,7 +351,7 @@ public class DbIngest {
 
         tags.put("db_maker", tr.dbMaker);
         tags.put("db_engine", tr.dbEngine);
-        tags.put("db_version_major", extractMajor(tr.dbVersion));
+        tags.put("db_version_major", extractMajorMinor(tr.dbVersion));
 
         tags.put("config_id", tr.configId);
 
@@ -438,6 +447,28 @@ public class DbIngest {
 	     String[] parts = cleaned.split("\\.");
 	     return (parts.length > 0 ? parts[0] : "0");
 	 }
+
+	// ------------------------------------------------------------
+	// Extract major.minor DB version for workload hash
+	// Examples:
+	//   12.2.2-MariaDB -> 12.2
+	//   12.3.5-MariaDB -> 12.3
+	//   11.8.6-MariaDB -> 11.8
+	// ------------------------------------------------------------
+	private static String extractMajorMinor(String version) {
+	    if (version == null) return "0";
+
+	    // Strip suffixes like "-MariaDB", "-log", etc.
+	    String cleaned = version.replaceAll("[^0-9.].*$", "");
+
+	    String[] parts = cleaned.split("\\.");
+
+	    if (parts.length >= 2) {
+	        return parts[0] + "." + parts[1];
+	    }
+
+	    return (parts.length > 0 ? parts[0] : "0");
+	}
 
 	// ------------------------------------------------------------
 	// Update autogen tags in DB

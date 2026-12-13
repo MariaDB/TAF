@@ -1,6 +1,6 @@
 #===============================================================================
 # create_backend.sql
-# TAF-Backend-Parser Version: 2.0
+# TAF-Backend-Parser Version: 5.0
 #
 # Created: May 2026
 # Last Modified: August 2026
@@ -402,7 +402,7 @@ CREATE TABLE results (
 #     Stores the summary result of comparing a candidate test run against a
 #     baseline run. Each row represents a single comparison event and captures:
 #         - overall status (7-state classification)
-#         - the thread count with the largest absolute delta
+#         - the thread count with the largest absolute percentage delta
 #         - the percentage change at that thread
 #         - the raw numeric change at that thread
 #         - the baseline and candidate values that produced the max delta
@@ -419,9 +419,9 @@ CREATE TABLE results (
 #     - baseline_run_id:          FK to baseline test_run
 #     - candidate_run_id:         FK to candidate test_run
 #     - status:                   7-state classification (see above)
-#     - thread_of_max_change:     thread with largest absolute raw delta
+#     - thread_of_max_change:     thread with largest absolute percentage delta
 #     - max_change_pct:           percentage delta at that thread
-#     - max_change_value:         raw diff (candidate - baseline)
+#     - max_change_value:         raw diff (candidate - baseline) at that thread
 #     - baseline_value_at_max:    baseline value at max-delta thread
 #     - candidate_value_at_max:   candidate value at max-delta thread
 #     - comparison_hash:          stable SHA-256 hash of (baseline,candidate)
@@ -459,6 +459,52 @@ CREATE TABLE test_run_comparison (
         REFERENCES test_run(id),
 
     UNIQUE KEY uq_comparison_hash (comparison_hash)
+);
+
+#===============================================================================
+# TABLE: comparison_triage
+#
+# PURPOSE:
+#     Stores engineer triage information associated with a comparison.
+#     Each row records the engineer, optional comment, and workflow status
+#     assigned to a test_run_comparison row.
+#
+# CONTENTS:
+#     - comparison_id:    FK to test_run_comparison
+#     - engineer:         engineer who submitted the triage entry
+#     - comment:          optional free-form triage comment
+#     - workflow_status:  current workflow action/status
+#     - updated_at:       time the triage entry was created
+#
+# WORKFLOW STATUS VALUES:
+#     Investigating
+#     Reproduced
+#     Documented
+#     Fix In Progress
+#     Fixed
+#     Blocked
+#     Decided to Leave As Is
+#
+# NOTES:
+#     - Multiple triage entries may exist for the same comparison.
+#     - The frontend uses the most recent entry for a comparison.
+#===============================================================================
+CREATE TABLE comparison_triage (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+
+    comparison_id BIGINT NOT NULL,
+
+    engineer        VARCHAR(255) NOT NULL,
+    comment         TEXT,
+    workflow_status VARCHAR(64) NOT NULL,
+
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT fk_triage_comparison
+        FOREIGN KEY (comparison_id)
+        REFERENCES test_run_comparison(id),
+
+    INDEX idx_triage_comparison (comparison_id)
 );
 
 ####
@@ -1372,14 +1418,50 @@ END$$
 DELIMITER ;
 
 #===============================================================================
+# PROCEDURE: SetTestCaseTag
+#
+# PURPOSE:
+#     Set or replace the test_case_tag for an existing test run.
+#
+# PARAMETERS:
+#     IN p_tag      VARCHAR(255)
+#     IN p_run_id   BIGINT
+#
+# BEHAVIOR:
+#     - Update the test_run row identified by p_run_id.
+#     - Set test_case_tag to p_tag.
+#
+# NOTES:
+#     - If p_run_id does not match an existing test_run row, no row is updated.
+#     - An existing test_case_tag is replaced.
+#===============================================================================
+DROP PROCEDURE IF EXISTS SetTestCaseTag;
+
+DELIMITER $$
+
+CREATE PROCEDURE SetTestCaseTag (
+    IN p_tag      VARCHAR(255),
+    IN p_run_id   BIGINT
+)
+proc_end: BEGIN
+
+    UPDATE test_run
+       SET test_case_tag = p_tag
+     WHERE id = p_run_id;
+
+END$$
+
+DELIMITER ;
+
+#===============================================================================
 # PROCEDURE: do_compare
 #
 # PURPOSE:
 #     Compare a baseline run and a candidate run on a per-thread basis.
 #     Computes average metric values, raw deltas, percentage deltas, identifies
-#     the thread with the largest absolute raw delta, classifies the result
-#     using dynamic warning/fail/gain thresholds, and stores a summary row
-#     in test_run_comparison.
+#     the thread with the largest absolute percentage change, classifies the
+#     result using dynamic warning/fail/gain thresholds, and stores a summary
+#     row in test_run_comparison.
 #
 # PARAMETERS:
 #     IN  p_baseline_run_id   BIGINT
@@ -1390,13 +1472,16 @@ DELIMITER ;
 #     - Only primary metrics are compared.
 #     - Thresholds (pct_warning, pct_fail, pct_gain) are loaded from the
 #       baseline test_run row.
+#     - The maximum change is selected using ABS(change_pct), so the stored
+#       summary represents the largest relative performance change across
+#       the compared thread counts rather than the largest raw value change.
 #     - Status classification:
-#         PAR    : -1% <= change_pct <= +1%
-#         PAR-   : small negative, below warning threshold
-#         WARNING: negative, between warning and fail thresholds
+#         PAR      : -1% <= change_pct <= +1%
+#         PAR-     : small negative, below warning threshold
+#         WARNING  : negative, between warning and fail thresholds
 #         REGRESSED: negative, beyond fail threshold
-#         PAR+   : positive, below gain threshold
-#         GAIN   : positive, beyond gain threshold
+#         PAR+     : positive, below gain threshold
+#         GAIN     : positive, beyond gain threshold
 #===============================================================================
 DROP PROCEDURE IF EXISTS do_compare;
 
@@ -1473,7 +1558,7 @@ proc_end: BEGIN
         v_base_at_max,
         v_cand_at_max
     FROM tmp_compare
-    ORDER BY ABS(raw_diff) DESC
+    ORDER BY ABS(change_pct) DESC, threads ASC, metric_name ASC
     LIMIT 1;
 
     -- Classification using dynamic thresholds
@@ -2612,6 +2697,174 @@ JOIN (
     GROUP BY workload_hash
 ) x ON x.workload_hash = t.workload_hash
    AND x.latest = t.baseline_set_at;
+
+#===============================================================================
+# PROCEDURE: compare_workload_hash_tags
+#
+# PURPOSE:
+#     Compare the machine-generated workload identity tags for two test runs
+#     and return only the tags whose values differ.
+#
+#     This procedure helps explain why two test runs have different
+#     workload_hash values and therefore cannot be compared as members of the
+#     same workload family.
+#
+# PARAMETERS:
+#     IN p_run_id_1   BIGINT
+#     IN p_run_id_2   BIGINT
+#
+# OUTPUT:
+#     First result set:
+#         - Run IDs
+#         - Test names
+#         - Workload hashes
+#
+#     Second result set:
+#         - Tag name
+#         - Value from the first run
+#         - Value from the second run
+#
+# NOTES:
+#     - Both test_run IDs must exist.
+#     - autogen_tags must contain valid JSON for both runs.
+#     - Only differing tags are returned.
+#     - NULL-safe comparison is used so missing tags are reported correctly.
+#===============================================================================
+DROP PROCEDURE IF EXISTS compare_workload_hash_tags;
+
+DELIMITER $$
+
+CREATE PROCEDURE compare_workload_hash_tags (
+    IN p_run_id_1 BIGINT,
+    IN p_run_id_2 BIGINT
+)
+proc_end: BEGIN
+    DECLARE v_run_count INT DEFAULT 0;
+    DECLARE v_json_1 LONGTEXT;
+    DECLARE v_json_2 LONGTEXT;
+
+    SELECT COUNT(*)
+      INTO v_run_count
+      FROM test_run
+     WHERE id IN (p_run_id_1, p_run_id_2);
+
+    IF p_run_id_1 = p_run_id_2 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Two different test_run IDs are required';
+    END IF;
+
+    IF v_run_count <> 2 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'One or both test_run IDs were not found';
+    END IF;
+
+    SELECT autogen_tags
+      INTO v_json_1
+      FROM test_run
+     WHERE id = p_run_id_1;
+
+    SELECT autogen_tags
+      INTO v_json_2
+      FROM test_run
+     WHERE id = p_run_id_2;
+
+    IF v_json_1 IS NULL OR JSON_VALID(v_json_1) = 0 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'First test run has missing or invalid autogen_tags';
+    END IF;
+
+    IF v_json_2 IS NULL OR JSON_VALID(v_json_2) = 0 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Second test run has missing or invalid autogen_tags';
+    END IF;
+
+    # Run and workload-hash summary.
+    SELECT
+        r1.id            AS run_id_1,
+        r1.test_name     AS test_name_1,
+        r1.workload_hash AS workload_hash_1,
+        r2.id            AS run_id_2,
+        r2.test_name     AS test_name_2,
+        r2.workload_hash AS workload_hash_2
+    FROM test_run r1
+    CROSS JOIN test_run r2
+    WHERE r1.id = p_run_id_1
+      AND r2.id = p_run_id_2;
+
+    # Return only differing autogen_tags.
+    WITH
+    run_1 AS (
+        SELECT autogen_tags
+          FROM test_run
+         WHERE id = p_run_id_1
+    ),
+    run_2 AS (
+        SELECT autogen_tags
+          FROM test_run
+         WHERE id = p_run_id_2
+    ),
+    keys_1 AS (
+        SELECT jt.tag_name
+        FROM run_1,
+             JSON_TABLE(
+                 JSON_KEYS(run_1.autogen_tags),
+                 '$[*]' COLUMNS (
+                     tag_name VARCHAR(255) PATH '$'
+                 )
+             ) AS jt
+    ),
+    keys_2 AS (
+        SELECT jt.tag_name
+        FROM run_2,
+             JSON_TABLE(
+                 JSON_KEYS(run_2.autogen_tags),
+                 '$[*]' COLUMNS (
+                     tag_name VARCHAR(255) PATH '$'
+                 )
+             ) AS jt
+    ),
+    all_keys AS (
+        SELECT tag_name FROM keys_1
+        UNION
+        SELECT tag_name FROM keys_2
+    )
+    SELECT
+        all_keys.tag_name,
+        JSON_UNQUOTE(
+            JSON_EXTRACT(
+                run_1.autogen_tags,
+                CONCAT('$."', all_keys.tag_name, '"')
+            )
+        ) AS run_id_1_value,
+        JSON_UNQUOTE(
+            JSON_EXTRACT(
+                run_2.autogen_tags,
+                CONCAT('$."', all_keys.tag_name, '"')
+            )
+        ) AS run_id_2_value
+    FROM all_keys
+    CROSS JOIN run_1
+    CROSS JOIN run_2
+    WHERE NOT (
+        JSON_UNQUOTE(
+            JSON_EXTRACT(
+                run_1.autogen_tags,
+                CONCAT('$."', all_keys.tag_name, '"')
+            )
+        )
+        <=>
+        JSON_UNQUOTE(
+            JSON_EXTRACT(
+                run_2.autogen_tags,
+                CONCAT('$."', all_keys.tag_name, '"')
+            )
+        )
+    )
+    ORDER BY all_keys.tag_name;
+
+END$$
+
+DELIMITER ;
 
 #===============================================================================
 # BACKEND INITIALIZATION COMPLETE

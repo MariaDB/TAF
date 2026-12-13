@@ -1,0 +1,22 @@
+# TAF production database backup credentials and connection settings.
+#
+# Copy this file to the location configured by DB_DEFAULTS_FILE in
+# taf_production_database_backup.sh.
+#
+# Example:
+#
+#   cp taf_production_database_backup.cnf.example \
+#      ~/.taf_production_backup.cnf
+#
+# Protect the resulting credentials file:
+#
+#   chmod 600 ~/.taf_production_backup.cnf
+#
+# Do not commit the populated credentials file.
+
+[client]
+host=127.0.0.1
+port=3307
+protocol=TCP
+user=root
+password=CHANGE_ME

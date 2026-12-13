@@ -3,7 +3,7 @@ package TAF::Run;
 # TAF::Run
 #
 # Created: December 2025
-# Last Modified: September 2026
+# Last Modified: November 2026
 #
 # This file is part of the Test Automation Framework (TAF).
 # Copyright (c) 2025-2026 MariaDB Foundation and Jonathan "jeb" Miller
@@ -124,7 +124,7 @@ package TAF::Run;
 #     - All logging uses TAF::Logging for contributor-proof traceability of
 #       every major stage and decision.
 #############################################################################
-our $VERSION = '4.0';
+our $VERSION = '5.0';
 #===============================================================================
 #                            Imports
 #===============================================================================
@@ -446,7 +446,8 @@ sub RunIterations {
         return ERROR if CheckTestSetup($ctx, $test, $thread, $iter) != OK;
 
         # Optional warmup
-        if (!$ctx->{state}{warmup_run_done} && $options->{include_warmup_iteration}) {
+        if ((!$ctx->{state}{warmup_run_done} && $options->{include_warmup_iteration})
+          || $options->{include_warmup_every_iteration}) {
             return ERROR if RunWarmupIteration($ctx, $test, $thread, $iter) != OK;
         }
 
@@ -1557,6 +1558,8 @@ sub WriteReadmeStart {
         ["Test Name",           $test],
         ["Test Type",           $opts->{test_type}],
         ["Comments",            $opts->{comments}],
+        ["Commits",             $opts->{commits}],
+        ["Build Branch",        $opts->{build_branch}],
         ["Duration",            $opts->{duration}],
         ["Iteration",           $iter],
         ["Threads",             $thread],
@@ -2149,6 +2152,7 @@ sub WatchDbProcessForRest {
         max_attempts => $opt->{db_process_rest_max_attempts},
         interval     => $opt->{db_process_rest_interval},
         verbose      => $opt->{tools_debug},
+        output       => $ctx->{dirs}{results},
     );
 
     if ($rc == OK) {
@@ -2241,59 +2245,90 @@ sub CheckDbRestOrSleep {
 }
 
 #===============================================================================
-#  MaybeExecuteSqlHook
+# MaybeExecuteSqlHook
 #
-#  PURPOSE:
-#      Execute a SQL hook file at a defined point in the test lifecycle.
-#      This routine centralizes SQL hook execution so Run.pm does not need
-#      to repeat option checks, path handling, or output redirection logic.
+# Purpose:
+#     Execute a configured SQL hook at a defined point in the test lifecycle.
 #
-#  PARAMETERS:
-#      $ctx
-#          Framework context object containing taf_var, options, and dirs.
+# Parameters:
+#     $ctx
+#         Framework context handle containing runtime options and directories.
 #
-#      $hook_name
-#          Name of the TAF option that specifies the SQL file to execute.
-#          If the option is undefined, the hook is skipped.
+#     $hook_name
+#         Name of the TAF option containing the SQL file to execute.
 #
-#      $output_path
-#          Directory where the SQL client output file should be written.
-#          The output filename is derived from the hook name.
+#     $output_path
+#         Directory where hook-specific SQL output is written.
 #
-#  BEHAVIOR:
-#      - Look up the SQL file path from options->{$hook_name}.
-#      - If no file is defined, return OK immediately.
-#      - Construct an output filename using the hook name.
-#      - Invoke DbExecuteSqlFile() to run the SQL file through the client.
-#      - Return OK on success, ERROR on failure.
+# Behavior:
+#     - Reads the configured SQL file from options->{$hook_name}.
+#     - Returns OK immediately when no SQL hook is configured.
+#     - Resolves ./ SQL paths relative to the TAF working directory.
+#     - Verifies that the SQL file exists and is readable.
+#     - Creates a hook-specific output filename under $output_path.
+#     - Delegates SQL execution to sql_libs::Executor::DbExecuteSqlFile().
+#     - Records SQL execution failures through the TAF error reporting system.
 #
-#  RETURNS:
-#      OK
-#          Hook was skipped or SQL file executed successfully.
+# Returns:
+#     OK
+#         Hook was not configured or SQL execution completed successfully.
 #
-#      ERROR
-#          SQL execution failed (client error, missing file, or non-zero exit).
+#     ERROR
+#         SQL file validation or SQL execution failed.
 #
-#  NOTES:
-#      - This routine does not validate SQL syntax or file contents.
-#      - All stdout/stderr from the client is redirected to the hook-specific
-#        output file inside the provided output directory.
-#      - Callers should invoke this at well-defined lifecycle points such as
-#        before/after setup, before/after test run, and before/after iterations.
+# Notes:
+#     - This routine does not validate SQL syntax or SQL file contents.
+#     - SQL execution remains delegated to sql_libs::Executor.
+#     - Client stdout and stderr are captured in the hook-specific output file.
 #===============================================================================
 sub MaybeExecuteSqlHook {
     my ($ctx, $hook_name, $output_path) = @_;
+
     my $sql_file = $ctx->{options}{$hook_name};
     return OK unless defined $sql_file;
 
+    # Resolve SQL hook paths relative to TAF working directory.
+    if ($sql_file =~ m{^\./}) {
+        $sql_file =~ s{^\./}{};
+        $sql_file = $ctx->{dirs}{working} . $sql_file;
+    }
+
+    if (!-f $sql_file) {
+        PrintError(
+            "SQL hook file does not exist: $hook_name ($sql_file)"
+        );
+        return ERROR;
+    }
+
+    if (!-r $sql_file) {
+        PrintError(
+            "SQL hook file is not readable: $hook_name ($sql_file)"
+        );
+        return ERROR;
+    }
+
     my $sep = ($output_path =~ m{/$}) ? "" : "/";
-    my $output_file = $output_path . $sep . $hook_name . "_sql_output.txt";
+    my $output_file =
+        $output_path . $sep . $hook_name . "_sql_output.txt";
 
     PrintVerbose("Executing SQL hook: $hook_name ($sql_file)");
 
-    return sql_libs::Executor::DbExecuteSqlFile($ctx, $sql_file, $output_file);
-}
+    my $rc = sql_libs::Executor::DbExecuteSqlFile(
+        $ctx,
+        $sql_file,
+        $output_file
+    );
 
+    if ($rc != OK) {
+        PrintError(
+            "SQL hook failed: $hook_name ($sql_file). " .
+            "See output: $output_file"
+        );
+        return ERROR;
+    }
+
+    return OK;
+}
 
 ################################################################################
 # _CreateRestoreImage

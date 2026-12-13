@@ -58,4 +58,23 @@ echo $! >> "$PIDFILE"
 iostat -x "$INTERVAL" > "$LOGDIR/iostat.out" &
 echo $! >> "$PIDFILE"
 
+# PSI - CPU, memory, and I/O pressure
+(
+    while true; do
+        echo "=== $(date '+%Y-%m-%d %H:%M:%S') ==="
+
+        echo "--- CPU ---"
+        cat /proc/pressure/cpu
+
+        echo "--- MEMORY ---"
+        cat /proc/pressure/memory
+
+        echo "--- IO ---"
+        cat /proc/pressure/io
+
+        sleep "$INTERVAL"
+    done
+) > "$LOGDIR/pressure.out" &
+echo $! >> "$PIDFILE"
+
 exit 0

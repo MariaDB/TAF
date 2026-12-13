@@ -2,8 +2,7 @@
 # sysbench-lua.pm - Sysbench Lua + BMK Test Suite for TAF
 #
 # Created: September 2025
-# Last Modified: September 2026
-# Version: 4.0
+# Last Modified: November 2026
 #
 # This file is part of the Test Automation Framework (TAF).
 # Copyright (c) 2025-2026 MariaDB Foundation and Jonathan "jeb" Miller
@@ -81,7 +80,7 @@
 ## Metadata
 ## --------------------------------------------------------------------------
 our $properties_prefix = "sysbench_lua";
-our $ts_version        = 4;
+our $ts_version        = 5;
 our $ts_revision       = 0;
 our $ts_type           = "benchmark";
 our $client_version    = "Sysbench-1.0";
@@ -133,7 +132,7 @@ our @stdTests = qw(
 #-----------------------------------------------------------------------------
 our @stdTestsExt = qw(
     DELETE
-    HOT-POINTS
+    HOT_POINTS
     INSERT
     OLTP_INSERT_INTO
     OLTP_RO_MODIFIABLE
@@ -141,17 +140,17 @@ our @stdTestsExt = qw(
     OLTP_WO_MODIFIABLE
     OLTP_RW_PS_ONLY_MODIFIABLE
     PARSER
-    PARSER-RO
+    PARSER_RO
     POINT_SELECT_MODIFIABLE
-    POINTS-COVERED-PK
-    POINTS-COVERED-SI
-    POINTS-NOTCOVERED-PK
-    POINTS-NOTCOVERED-SI
-    RANDOM-POINTS
-    RANGE-COVERED-PK
-    RANGE-COVERED-SI
-    RANGE-NOTCOVERED-PK
-    RANGE-NOTCOVERED-SI
+    POINTS_COVERED_PK
+    POINTS_COVERED_SI
+    POINTS_NOTCOVERED_PK
+    POINTS_NOTCOVERED_SI
+    RANDOM_POINTS
+    RANGE_COVERED_PK
+    RANGE_COVERED_SI
+    RANGE_NOTCOVERED_PK
+    RANGE_NOTCOVERED_SI
     SCAN
     SELECT_DISTINCT_RANGES_MODIFIABLE
     SELECT_ORDER_RANGES_MODIFIABLE
@@ -160,6 +159,8 @@ our @stdTestsExt = qw(
     TPCB_KEY
     TPCB_NO_KEY
     UPDATE_KEY_TRANSACTIONAL_MODIFIABLE
+    UPDATE_KEY_TRX
+    UPDATE_KEY_TRX_MODIFIABLE
     UPDATE_NO_KEY_TRANSACTIONAL_MODIFIABLE
     UPDATE_KEY_NO_KEY_INT_TRANSACTIONAL_MODIFIABLE
 );
@@ -250,8 +251,9 @@ our %tsOpt = (
     "bmk_source"                     => undef,
     "bmk_update_range_size"          => undef,
     "cmake_args"                     => undef,
-    "connector"                      => undef,
     "client_cpu_affinity"            => undef,
+    "connector"                      => undef,
+    "create_table_options"           => undef,
     "db_driver"                      => undef,
     "db_ps_mode"                     => undef,
     "debug_full_sysbench"            => undef,
@@ -265,10 +267,10 @@ our %tsOpt = (
     "exe"                            => undef,
     "forced_shutdown"                => undef,
     "forced_shutdown_sec"            => undef,
+    "ignore_errors"                  => undef,
     "intermediate_result"            => undef,
     "load_args"                      => undef,
     "lua_scripts_dir"                => undef,
-    "ignore_errors"                  => undef,
     "number_of_partitions"           => undef,
     "number_of_rows"                 => undef,
     "number_of_tables"               => undef,
@@ -281,10 +283,13 @@ our %tsOpt = (
     "oltp_order_ranges"              => undef,
     "oltp_point_selects"             => undef,
     "oltp_simple_ranges"             => undef,
-    "random_points_ranges"           => undef,
     "oltp_skip_trx"                  => undef,
     "oltp_sum_ranges"                => undef,
+    "on_id"                          => undef,
     "pre_test_done"                  => undef,
+    "random_points_ranges"           => undef,
+    "range_covered"                  => undef,
+    "range_on_id"                    => undef,
     "range_size"                     => undef,
     "seed_rng"                       => undef,
     "self"                           => undef,
@@ -292,8 +297,8 @@ our %tsOpt = (
     "test_args"                      => undef,
     "test_client_version"            => undef,
     "thread_init_timeout"            => undef,
-    "use_bmk"                        => undef,
-    "create_table_options"            => undef
+    "warmup_test"                    => undef,
+    "use_bmk"                        => undef
 );
 
 ###############################################################################
@@ -820,15 +825,6 @@ sub TestRun {
         return ERROR if PreTestSetup() != OK;
     }
 
-    # Configure test case
-    PrintVerbose($_tr . "Configuring test case '$test_case'");
-    return ERROR if ConfigureTestCase($test_case) != OK;
-
-    # Trace run parameters (kept for debugging)
-    PrintVerbose($_tr . "Current test: $test_case");
-    PrintVerbose($_tr . "Threads: $threads; Run type: $run_type; Results subdir: '$results_subdir'");
-
-    # Preserve original call signature: only two args passed to SingleTestRun
     return SingleTestRun($test_case, $threads, $run_type);
 }
 
@@ -1837,7 +1833,7 @@ sub ConfigureStdTestCase{
         $tsOpt{test_args} .= " --order-ranges=0";
         $tsOpt{test_args} .= " --distinct-ranges=0";
     # PARSER-RO
-    } elsif ($test_uc eq "PARSER-RO") {
+    } elsif ($test_uc eq "PARSER_RO") {
         $tsOpt{oltp_lua_script} = "oltp_read_only.lua";
         $tsOpt{test_args} .= " --db-ps-mode=disable";
     # SELECT_SIMPLE_RANGES
@@ -1991,52 +1987,56 @@ sub ConfigureStdTestCase{
         $tsOpt{test_args} .= " --order-ranges=$tsOpt{oltp_order_ranges}";
         $tsOpt{test_args} .= " --distinct-ranges=$tsOpt{oltp_distinct_ranges}";
     #POINTS-COVERED-PK
-    } elsif ($test_uc eq "POINTS-COVERED-PK") {
+    } elsif ($test_uc eq "POINTS_COVERED_PK") {
         $tsOpt{oltp_lua_script} = "oltp_points_covered.lua";
         $tsOpt{test_args}  = " --skip-trx";
         $tsOpt{test_args} .= " --on-id=true";
+        $tsOpt{test_args} .= " --covered=true";
         $tsOpt{test_args} .= " --random-points=$tsOpt{random_points_ranges}";
     #POINTS-COVERED-SI
-    } elsif ($test_uc eq "POINTS-COVERED-SI") {
+    } elsif ($test_uc eq "POINTS_COVERED_SI") {
         $tsOpt{oltp_lua_script} = "oltp_points_covered.lua";
         $tsOpt{test_args}  = " --skip-trx";
         $tsOpt{test_args} .= " --on-id=false";
+        $tsOpt{test_args} .= " --covered=true";
         $tsOpt{test_args} .= " --random-points=$tsOpt{random_points_ranges}";
     #POINTS-NOTCOVERED-PK
-    } elsif ($test_uc eq "POINTS-NOTCOVERED-PK") {
+    } elsif ($test_uc eq "POINTS_NOTCOVERED_PK") {
         $tsOpt{oltp_lua_script} = "oltp_points_covered.lua";
         $tsOpt{test_args}  = " --skip-trx";
         $tsOpt{test_args} .= " --on-id=true";
         $tsOpt{test_args} .= " --covered=false";
         $tsOpt{test_args} .= " --random-points=$tsOpt{random_points_ranges}";
     #POINTS-NOTCOVERED-SI
-    } elsif ($test_uc eq "POINTS-NOTCOVERED-SI") {
+    } elsif ($test_uc eq "POINTS_NOTCOVERED_SI") {
         $tsOpt{oltp_lua_script} = "oltp_points_covered.lua";
         $tsOpt{test_args}  = " --skip-trx";
         $tsOpt{test_args} .= " --on-id=false";
         $tsOpt{test_args} .= " --covered=false";
         $tsOpt{test_args} .= " --random-points=$tsOpt{random_points_ranges}";
     #RANGE-COVERED-PK
-    } elsif ($test_uc eq "RANGE-COVERED-PK") {
+    } elsif ($test_uc eq "RANGE_COVERED_PK") {
         $tsOpt{oltp_lua_script} = "oltp_range_covered.lua";
         $tsOpt{test_args}  = " --skip-trx";
         $tsOpt{test_args} .= " --on-id=true";
+        $tsOpt{test_args} .= " --covered=true";
         $tsOpt{test_args} .= " --random-points=$tsOpt{random_points_ranges}";
     #RANGE-COVERED-SI
-    } elsif ($test_uc eq "RANGE-COVERED-SI") {
+    } elsif ($test_uc eq "RANGE_COVERED_SI") {
         $tsOpt{oltp_lua_script} = "oltp_range_covered.lua";
         $tsOpt{test_args}  = " --skip-trx";
         $tsOpt{test_args} .= " --on-id=false";
+        $tsOpt{test_args} .= " --covered=true";
         $tsOpt{test_args} .= " --random-points=$tsOpt{random_points_ranges}";
     #RANGE-NOTCOVERED-PK
-    } elsif ($test_uc eq "RANGE-NOTCOVERED-PK") {
+    } elsif ($test_uc eq "RANGE_NOTCOVERED_PK") {
         $tsOpt{oltp_lua_script} = "oltp_range_covered.lua";
         $tsOpt{test_args}  = " --skip-trx";
         $tsOpt{test_args} .= " --on-id=true";
         $tsOpt{test_args} .= " --covered=false";
         $tsOpt{test_args} .= " --random-points=$tsOpt{random_points_ranges}";
     #RANGE-NOTCOVERED-SI
-    } elsif ($test_uc eq "RANGE-NOTCOVERED-SI") {
+    } elsif ($test_uc eq "RANGE_NOTCOVERED_SI") {
         $tsOpt{oltp_lua_script} = "oltp_range_covered.lua";
         $tsOpt{test_args}  = " --skip-trx";
         $tsOpt{test_args} .= " --on-id=false";
@@ -2047,12 +2047,12 @@ sub ConfigureStdTestCase{
         $tsOpt{oltp_lua_script} = "oltp_scan.lua";
         $tsOpt{test_args}  = " ";
     #RANDOM-POINTS
-    } elsif ($test_uc eq "RANDOM-POINTS") {
+    } elsif ($test_uc eq "RANDOM_POINTS") {
         $tsOpt{oltp_lua_script} = "oltp_inlist_select.lua";
         $tsOpt{test_args}  = " --skip-trx";
         $tsOpt{test_args} .= " --random-points=$tsOpt{random_points_ranges}";
     #HOT-POINTS
-    } elsif ($test_uc eq "HOT-POINTS") {
+    } elsif ($test_uc eq "HOT_POINTS") {
         $tsOpt{oltp_lua_script} = "oltp_inlist_select.lua";
         $tsOpt{test_args}  = " --skip-trx";
         $tsOpt{test_args}  = " --hot-points";
@@ -2073,6 +2073,24 @@ sub ConfigureStdTestCase{
         $tsOpt{test_args}  = " --skip-trx=$trx_flag";
         $tsOpt{test_args} .= " --range-selects=off";
         $tsOpt{test_args} .= " --point-selects=0";
+        $tsOpt{test_args} .= " --index-updates=$tsOpt{oltp_index_updates}";
+        $tsOpt{test_args} .= " --non-index-updates=0";
+        $tsOpt{test_args} .= " --delete-inserts=0";
+        $tsOpt{test_args} .= " --update-range-size=$tsOpt{bmk_update_range_size}" if $use_bmk;
+    } elsif ($test_uc eq "UPDATE_KEY_TRX") {
+        $tsOpt{oltp_lua_script} = "oltp_update_index2.lua";
+        $tsOpt{test_args}  = " --skip-trx=$trx_flag";
+        $tsOpt{test_args} .= " --range-selects=off";
+        $tsOpt{test_args} .= " --point-selects=$tsOpt{oltp_point_selects}";
+        $tsOpt{test_args} .= " --index-updates=1";
+        $tsOpt{test_args} .= " --non-index-updates=0";
+        $tsOpt{test_args} .= " --delete-inserts=0";
+        $tsOpt{test_args} .= " --update-range-size=$tsOpt{bmk_update_range_size}" if $use_bmk;
+    } elsif ($test_uc eq "UPDATE_KEY_TRX_MODIFIABLE") {
+        $tsOpt{oltp_lua_script} = "oltp_update_index2.lua";
+        $tsOpt{test_args}  = " --skip-trx=$trx_flag";
+        $tsOpt{test_args} .= " --range-selects=off";
+        $tsOpt{test_args} .= " --point-selects=$tsOpt{oltp_point_selects}";
         $tsOpt{test_args} .= " --index-updates=$tsOpt{oltp_index_updates}";
         $tsOpt{test_args} .= " --non-index-updates=0";
         $tsOpt{test_args} .= " --delete-inserts=0";
@@ -2982,34 +3000,63 @@ sub SingleTestRun {
 
     # safe defaults / basic validation
     $test_case //= '';
-    $m_threads    = int($m_threads // 0) || 1;   # ensure a positive integer
-    $m_runType   //= '';
+    $m_threads  = int($m_threads // 0) || 1;   # ensure a positive integer
+    $m_runType //= '';
 
     my $_str = StageStart($_me." -> SingleTestRun ->");
     my $m_duration = $options{duration};
-    $m_runType  = uc($m_runType);
+    $m_runType = uc($m_runType);
     my $OutPut = $dirs{results}."run-result.out";
+
+    # Test actually executed by this invocation.
+    # Normally this is the requested test case.
+    my $run_test_case = $test_case;
+
     PrintVerbose($_str."Run Type = ".$m_runType);
 
     if ($m_runType eq "WARMUP") {
         PrintVerbose($_str."Warmup detected");
-        $m_threads = $options{warmup_threads};
+
+        $m_threads  = $options{warmup_threads};
         $m_duration = $options{warmup_duration};
-        $OutPut = $dirs{results}."warmup-result.out";
+        $OutPut     = $dirs{results}."warmup-result.out";
+
+        # Allow warmup to use a different workload than the measured test.
+        if (defined $tsOpt{warmup_test} &&
+            $tsOpt{warmup_test} ne "" &&
+            lc($tsOpt{warmup_test}) ne "null") {
+
+            $run_test_case = $tsOpt{warmup_test};
+
+            PrintVerbose(
+                $_str."Warmup test changed from ".
+                $test_case." to ".$run_test_case
+            );
+        }
     }
+    
+        # Configure test case
+    PrintVerbose($_str . "Configuring test case '$run_test_case'");
+    return ERROR if ConfigureTestCase($run_test_case) != OK;
+
+    # Trace run parameters (kept for debugging)
+    PrintVerbose($_str . "Current test: $run_test_case");
 
     return ERROR if SetConnectionArgs($options{database},
                                       lc($options{db_engine}),
                                       $m_duration,
                                       $m_threads,
-                                      $test_case) != OK;
+                                      $run_test_case) != OK;
 
     my $SBExecArgs = $tsOpt{args}."  ".$tsOpt{test_args}." run";
+
     PrintVerbose($_str."Running following command...");
     PrintLine("-", 30);
     PrintVerbose("$tsState{exe} $SBExecArgs $OutPut");
     PrintLine("-", 30);
+
     return ERROR if Run($tsState{exe}, $SBExecArgs, $OutPut) != OK;
+
     return CheckSysbenchOutput($OutPut);
 }
 

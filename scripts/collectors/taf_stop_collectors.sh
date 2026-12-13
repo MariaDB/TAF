@@ -50,9 +50,16 @@ echo "TAF collector stop script detected log directory: $LOGDIR"
 
 if [ -f "$PIDFILE" ]; then
     echo "Stopping collectors listed in $PIDFILE"
+
     while read pid; do
         if [ -n "$pid" ]; then
             kill "$pid" 2>/dev/null
+        fi
+    done < "$PIDFILE"
+
+    while read pid; do
+        if [ -n "$pid" ]; then
+            wait "$pid" 2>/dev/null
         fi
     done < "$PIDFILE"
 else

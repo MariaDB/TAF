@@ -4,10 +4,10 @@
 #
 # Created:       August 2025 (TAF 1.0)
 # Redesign:      Novemeber 2025 (TAF 2.0 architecture)
-# Last Modified: September 2026
+# Last Modified: December 2026
 #
 # This file is part of the Test Automation Framework (TAF).
-# Copyright (c) 2025-2026 MariaDB Foundation and Jonathan "jeb" Miller
+# Copyright (c) 2025-2027 MariaDB Foundation and Jonathan "jeb" Miller
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -137,7 +137,7 @@
 #       documented in the TAF usage.
 #############################################################################
 use constant FRAMEWORK          => "taf-perl";
-use constant FRAMEWORK_VERSION  => 4;
+use constant FRAMEWORK_VERSION  => 5;
 use constant FRAMEWORK_REVISION => 0;
 use constant FRAMEWORK_PATCH    => 0;
 
@@ -200,6 +200,7 @@ require PropertiesParser;
 # Framework driver modules (Breaks driver work in to logical units of work)
 use TAF::ActionWrappers;               # Wraps actions for dispatch action
 use TAF::Archive ();                   # Results archiving
+use TAF::BuildCommit;                  # Database source commit builds
 use TAF::Client;                       # Client src CMAKE builds
 use TAF::CommandLine;                  # For processing commandline
 use TAF::Database;                     # Database handling plugin lib
@@ -302,10 +303,16 @@ our %action = (
     "build-client"                                 => "Build test suite client",
     "build-client-run-tests"                       => "Build client and run tests",
 
+    "build-commits-install-start-db-run-tests"              => "Build db commit, install, start DB and run tests",
+    "build-commits-install-start-db-build-client-run-tests" => "Build db commit, install, start DB, build client code and run tests",
+
     "install-init-db-exit"                         => "Install software, init DB, exit",
     "install-init-start-db-exit"                   => "Install, init, start DB, exit",
     "install-init-start-db-run-tests"              => "Install, init, start DB, run tests",
     "install-init-start-db-build-client-run-tests" => "Install, init, start DB, build client, run tests",
+    
+    "walk-installs-init-start-db-run-tests"              => "Walk list of installs, init, start DB, run tests, repeat",
+    "walk-installs-init-start-db-build-client-run-tests" => "Walk list of installs, init, start DB, build client, run tests, repeat",
 
     "init-db-exit"                                 => "Init DB then exit",
     "init-start-db-exit"                           => "Init and start DB then exit",
@@ -340,14 +347,20 @@ my %dispatch = (
     "run-tests"         => \&TAF::ActionWrappers::RunTestCases,
 
     # Build
-    "build-client"           => \&TAF::ActionWrappers::BuildClientExit,
-    "build-client-run-tests"  => \&TAF::ActionWrappers::BuildClientRun,
+    "build-client"                                 => \&TAF::ActionWrappers::BuildClientExit,
+    "build-client-run-tests"                       => \&TAF::ActionWrappers::BuildClientRun,
+
+    "build-commits-install-start-db-run-tests"              => \&TAF::ActionWrappers::BuildInstallInitStartDbRunTests,
+    "build-commits-install-start-db-build-client-run-tests" => \&TAF::ActionWrappers::BuildBothServerClientInstallInitDBRunTests,
 
     # Install flows
-    "install-init-db-exit"                         => \&TAF::ActionWrappers::InstallInitDbExit,
-    "install-init-start-db-exit"                   => \&TAF::ActionWrappers::InstallInitStartDbExit,
-    "install-init-start-db-run-tests"              => \&TAF::ActionWrappers::InstallInitStartDbRunTests,
-    "install-init-start-db-build-client-run-tests" => \&TAF::ActionWrappers::InstallInitStartDbBuildClientRunTests,
+    "install-init-db-exit"                               => \&TAF::ActionWrappers::InstallInitDbExit,
+    "install-init-start-db-exit"                         => \&TAF::ActionWrappers::InstallInitStartDbExit,
+    "install-init-start-db-run-tests"                    => \&TAF::ActionWrappers::InstallInitStartDbRunTests,
+    "install-init-start-db-build-client-run-tests"       => \&TAF::ActionWrappers::InstallInitStartDbBuildClientRunTests,
+
+    "walk-installs-init-start-db-run-tests"              => \&TAF::ActionWrappers::WalkInstallsInitStartDbRunTests,
+    "walk-installs-init-start-db-build-client-run-tests" => \&TAF::ActionWrappers::WalkInstallsInitStartDbBuildClientRunTests,
 
     # Init flows
     "init-db-exit"                                 => \&TAF::ActionWrappers::InitDbExit,
@@ -386,6 +399,7 @@ our %dirs = (
 our %files = (
     "active_install"         => $dirs{working}."/.taf-active-install.txt",
     "default_taf_properties" => $dirs{default_prop_files_dir}."taf_default.properties",
+    "last_built_tag"         => $dirs{working}."/.taf_last_built_tag",
     "read_me"                => undef,
     "run_count"              => $dirs{working}."/.run_count.txt",
     "run_log"                => undef,
@@ -399,6 +413,7 @@ our %files = (
 #-------------------------------------------------------------------------------
 our %flags = (
     archive_completed                  => FALSE,
+    auto_generated_test_case_tag       => FALSE,
     bypass_user_verification_on_purges => FALSE,
     db_software_install                => FALSE,
     db_software_update_install         => FALSE,
@@ -436,6 +451,7 @@ our %options = (
     "database_iteration_mode"       => undef, # What to do with db every iteration
     "database_restore_image_dir"    => undef, # Where restore image is kept
     "include_warmup_iteration"      => undef, # Warmup database
+    "include_warmup_every_iteration"=> undef, # Warmup database every iteration
     "iterations"                    => undef, # Number of iterations to run the test(s)
     "java_bin"                      => undef, # java binary
     "jdbc_jar"                      => undef, # jdbc jar file
@@ -445,6 +461,7 @@ our %options = (
     "threads"                       => undef, # Command-delimited list of threads to run
     "test_case_tag"                 => undef, # Free form tag for users to describe test run
     "test_setup_mode"               => undef, # Test setup mode.
+    "installs_to_walk"              => undef, # Comma-delimited installs for walk-installs-init-start-db-run-tests
     "instances"                     => undef, # Number of instances for ts that support it
     "test_suite"                    => undef, # Test suite to use
     "test_suite_properties"         => undef, # TS properties passed on commandline
@@ -518,15 +535,24 @@ our %options = (
     "db_process_rest_interval"     => undef, # Sleep between sampling cycles
 
     # Database software installation
-    "db_software_install_packages"  => undef, # DB software archive(s)
-    "db_software_install_dir"       => undef, # Current install under test
-    "db_software_install_root_dir"  => undef, # Where install live
+    "db_software_installer_replace_existing" => undef, # Delete existing then install 
+    "db_software_install_packages"           => undef, # DB software archive(s)
+    "db_software_install_dir"                => undef, # Current install under test
+    "db_software_install_root_dir"           => undef, # Where install live
 
     # TAF Backend
     "results_threshold_warning_pct"                => undef, # % a result gives warning 
     "results_threshold_fail_pct"                   => undef, # % a result gives failed
     "results_threshold_gain_pct"                   => undef, # % a result gives gain
     "results_iteration_allowed_duration_drift_pct" => undef, # % a allowed drift in durations
+
+    # Build Commit
+    "build_branch"                    => undef, # Source branch used only when commits=latest
+    "build_packages_output_directory" => undef, # Where completed source-build packages are written
+    "commit_build_logs_directory"     => undef, # Where per-commit builder logs are written
+    "commit_build_script"             => undef, # External source commit builder script
+    "commits"                         => undef, # Comma-delimited list of source commits
+    "database_source_directory"       => undef, # Database source tree used by builder
 
     # Profiling
     "profiler_enabled"             => undef, # Enable or disable profiling
@@ -1287,12 +1313,14 @@ sub _DatabaseChecks {
 #   Perform a controlled exit from the framework.
 #
 # Behavior:
-#   - Prints error message if provided.
+#   - Prints a message if provided.
 #   - Removes test_lock file if present.
-#   - Exits with OK status code.
+#   - Exits with the requested status code.
 #-------------------------------------------------------------------------------
 sub QuickExit {
-    my ($msg) = @_;
+    my ($msg, $status) = @_;
+
+    $status = 0 unless defined $status;
 
     Print($msg) if defined $msg;
 
@@ -1300,7 +1328,7 @@ sub QuickExit {
         TAF::Utilities::RemoveFile($files{test_lock});
     }
 
-    POSIX::_exit(0);
+    exit($status);
 }
 
 __END__

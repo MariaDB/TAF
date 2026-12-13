@@ -5,68 +5,66 @@ package CpuMonitor;
 #
 # Copyright (c) 2025-2026 MariaDB Foundation and Jonathan "jeb" Miller
 #
+# Last Modified: November 2026
+#
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation; version 2 or later of the License.
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
-# You should have received a copy of the GNU General Public License
-# along with this program; if not, write to the Free Software
-# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1335 
+# PURPOSE
+#   Dependency-free CPU usage monitor for a single process. Provides a
+#   deterministic alternative to fixed sleeps during setup and iteration
+#   phases. Samples /proc/<pid>/stat to compute CPU usage over a one-second
+#   window and evaluates whether the process has reached a defined rest
+#   state.
 #
-# Licensed under the GNU General Public License, version 2 or later (GPLv2+).
-# See https://www.gnu.org/licenses/ for details.
+# BEHAVIOR
+#   - Tracks a target PID and measures CPU usage once per cycle.
+#   - Maintains a consecutive rest counter based on configured thresholds.
+#   - Resets the counter when CPU usage exceeds the reset threshold.
+#   - Stops when:
+#       * required consecutive rest samples are reached,
+#       * maximum attempts are exhausted, or
+#       * the process disappears.
+#   - Optionally writes CPU-monitor output to a timestamped log file in
+#     the caller-provided output directory.
 #
-#  PURPOSE
-#    Dependency-free CPU usage monitor for a single process. Provides a
-#    deterministic alternative to fixed sleeps during setup and iteration
-#    phases. Samples /proc/<pid>/stat to compute CPU usage over a 1-second
-#    window and evaluates whether the process has reached a defined "rest"
-#    state.
+# INPUTS
+#   pid                Target process ID to monitor.
+#   rest_low           CPU percent threshold considered at rest.
+#   rest_high          CPU percent threshold that forces a reset.
+#   consecutive_needed Number of consecutive rest samples required.
+#   max_attempts       Maximum sampling cycles before giving up.
+#   interval           Seconds to sleep between cycles.
+#   verbose            Enable diagnostic output to STDOUT.
+#   output             Optional directory for a timestamped monitor log.
 #
-#  BEHAVIOR
-#    - Tracks a target PID and measures CPU usage once per second.
-#    - Maintains a consecutive rest counter based on configured thresholds.
-#    - Resets the counter when CPU usage exceeds the reset threshold.
-#    - Stops when either:
-#         * required consecutive rest samples are reached, or
-#         * maximum attempts are exhausted, or
-#         * the process disappears.
-#    - Intended to replace sleeps when CPU-based readiness detection is
-#      enabled in TAF properties.
+# OUTPUTS
+#   Returns one of the following status codes:
+#     REST          Process reached rest state.
+#     NOT_REST      Maximum attempts reached without rest.
+#     NO_SUCH_PROC  Target PID no longer exists.
+#     ERROR_UNKNOWN Unexpected failure during sampling.
 #
-#  INPUTS
-#    pid                Target process ID to monitor.
-#    rest_low           CPU percent threshold considered "at rest".
-#    rest_high          CPU percent threshold that forces a reset.
-#    consecutive_needed Number of consecutive rest samples required.
-#    max_attempts       Maximum sampling cycles before giving up.
-#    interval           Seconds to sleep between cycles (excluding the
-#                       1-second CPU sampling window).
-#    verbose            Enable diagnostic snapshots to STDOUT.
-#
-#  OUTPUTS
-#    Returns one of the following status codes:
-#       REST          Process reached rest state.
-#       NOT_REST      Max attempts reached without rest.
-#       NO_SUCH_PROC  Target PID no longer exists.
-#       ERROR_UNKNOWN Unexpected failure during sampling.
-#
-#  NOTES
-#    - Linux-only implementation; relies on /proc/<pid>/stat.
-#    - No external Perl modules required.
-#    - Designed as an optional tool invoked by Run.pm when CPU monitoring
-#      is enabled via TAF properties.
+# NOTES
+#   - Linux-only implementation; relies on /proc/<pid>/stat.
+#   - No external Perl modules are required.
+#   - Logging failure does not prevent CPU-rest monitoring.
 # ======================================================================
+our $VERSION = '4.5';
+#===============================================================================
+#                                Imports
+#===============================================================================
+
 use strict;
 use warnings;
 use Time::HiRes qw(time sleep);
 
-# Return codes
 use constant {
     REST          => 0,
     NOT_REST      => 1,
@@ -74,11 +72,11 @@ use constant {
     ERROR_UNKNOWN => 3,
 };
 
-################################################################################
+#################################################################################
 # Subroutine: new
 #
 # Purpose:
-#   Construct a CpuMonitor object with all thresholds, limits, and behavioral
+#   Construct a CpuMonitor object with the values needed 
 #   parameters required to evaluate whether a target PID has reached a stable
 #   rest state. This routine performs no validation beyond storing the caller-
 #   provided values; all operational checks occur during wait_for_rest().
@@ -94,19 +92,21 @@ use constant {
 #   * Does NOT enforce threshold correctness.
 #
 # Inputs:
-#   pid                - Target process ID.
-#   rest_low           - CPU percent threshold considered "at rest".
-#   rest_high          - CPU percent threshold that forces a reset.
-#   consecutive_needed - Number of consecutive rest samples required.
-#   max_attempts       - Maximum sampling cycles before giving up.
-#   interval           - Sleep duration between cycles.
-#   verbose            - Enable diagnostic output.
+#   pid                Target process ID.
+#   rest_low           CPU threshold considered at rest.
+#   rest_high          CPU threshold that resets the rest counter.
+#   consecutive_needed Consecutive rest samples required.
+#   max_attempts       Maximum number of sampling cycles.
+#   interval           Sleep duration between cycles.
+#   verbose            Enable output to STDOUT.
+#   output             Optional output directory for the monitor log.
 #
 # Returns:
 #   A blessed CpuMonitor object.
 #
 # Notes:
-#   - This constructor must remain deterministic and contributor-safe.
+#   - The constructor stores the supplied values only.
+#   - PID and threshold checks occur during wait_for_rest().
 ################################################################################
 sub new {
     my ($class, %args) = @_;
@@ -119,6 +119,9 @@ sub new {
         max_attempts       => $args{max_attempts}       // 800,
         interval           => $args{interval}           // 2,
         verbose            => $args{verbose}            // 0,
+        output             => $args{output},
+        output_fh          => undef,
+        output_file        => undef,
     };
 
     bless $self, $class;
@@ -126,47 +129,139 @@ sub new {
 }
 
 ################################################################################
+# Subroutine: _open_output
+#
+# Purpose:
+#   Create a timestamped CPU-monitor log in the optional output directory.
+#
+# Behavior:
+#   - Does nothing when no output directory was supplied.
+#   - Does not fail CPU monitoring when the directory is invalid or the file
+#     cannot be opened.
+#   - Reports logging problems to STDOUT only when verbose mode is enabled.
+#
+# Returns:
+#   1 when the log was opened.
+#   0 when logging is unavailable or was not requested.
+################################################################################
+sub _open_output {
+    my ($self) = @_;
+
+    my $output = $self->{output};
+
+    return 0 unless defined $output && $output ne "";
+
+    unless (-d $output) {
+        print "CpuMonitor: output directory does not exist: $output\n"
+            if $self->{verbose};
+        return 0;
+    }
+
+    my @t = localtime();
+
+    my $stamp = sprintf(
+        "%04d%02d%02d_%02d%02d%02d",
+        $t[5] + 1900,
+        $t[4] + 1,
+        $t[3],
+        $t[2],
+        $t[1],
+        $t[0]
+    );
+
+    $output =~ s{/+$}{};
+
+    my $file = "$output/cpu_monitor_$stamp.log";
+
+    my $fh;
+
+    unless (open($fh, ">", $file)) {
+        print "CpuMonitor: unable to create output file $file: $!\n"
+            if $self->{verbose};
+        return 0;
+    }
+
+    $self->{output_fh}   = $fh;
+    $self->{output_file} = $file;
+
+    return 1;
+}
+
+################################################################################
+# Subroutine: _close_output
+#
+# Purpose:
+#   Close the optional CPU-monitor log file.
+#
+# Returns:
+#   None.
+################################################################################
+sub _close_output {
+    my ($self) = @_;
+
+    if (defined $self->{output_fh}) {
+        close $self->{output_fh};
+        $self->{output_fh} = undef;
+    }
+}
+
+################################################################################
+# Subroutine: _emit
+#
+# Purpose:
+#   Send a message to the configured output destinations.
+#
+# Behavior:
+#   - Prints to STDOUT when verbose mode is enabled.
+#   - Writes to the monitor log whenever a log file is open.
+#
+# Inputs:
+#   text - Text to emit.
+#
+# Returns:
+#   None.
+################################################################################
+sub _emit {
+    my ($self, $text) = @_;
+
+    return unless defined $text;
+
+    print $text if $self->{verbose};
+
+    if (defined $self->{output_fh}) {
+        my $fh = $self->{output_fh};
+        print $fh $text;
+    }
+}
+
+################################################################################
 # Subroutine: _read_proc_stat
 #
 # Purpose:
-#   Read /proc/<pid>/stat and extract the process CPU time fields (utime and
-#   stime). These values represent accumulated CPU time in clock ticks and are
-#   used by _sample_cpu() to compute CPU usage deltas.
-#
-# Responsibilities:
-#   * Open and parse /proc/<pid>/stat safely.
-#   * Extract utime and stime from the correct positional fields.
-#   * Return undef if the PID no longer exists or the file cannot be read.
-#
-# Non-Responsibilities:
-#   * Does NOT compute CPU percentages.
-#   * Does NOT validate field semantics beyond positional extraction.
-#   * Does NOT retry or handle transient read failures.
-#
-# Inputs:
-#   (object attribute)
-#     pid - Target process ID.
+#   Read /proc/<pid>/stat and extract process utime and stime values.
 #
 # Returns:
-#   (utime, stime) - On success.
-#   undef          - If /proc/<pid>/stat cannot be read.
-#
-# Notes:
-#   - Linux-only; relies on /proc semantics.
-#   - Must remain minimal and deterministic.
+#   (utime, stime) on success.
+#   An empty list when the process cannot be read.
 ################################################################################
 sub _read_proc_stat {
     my ($self) = @_;
-    my $pid = $self->{pid};
 
+    my $pid  = $self->{pid};
     my $path = "/proc/$pid/stat";
-    open my $fh, "<", $path or return;
+
+    open(my $fh, "<", $path) or return;
+
     my $line = <$fh>;
     close $fh;
 
+    return unless defined $line;
+
     my @fields = split /\s+/, $line;
 
-    # utime = field 14, stime = field 15 (1-based)
+    return unless defined $fields[13] && defined $fields[14];
+
+    # utime = field 14 and stime = field 15, using one-based positions.
     my $utime = $fields[13];
     my $stime = $fields[14];
 
@@ -177,52 +272,50 @@ sub _read_proc_stat {
 # Subroutine: _sample_cpu
 #
 # Purpose:
-#   Compute CPU usage for the target PID over a 1-second window using deltas
-#   from /proc/<pid>/stat. This routine performs the core measurement used by
-#   wait_for_rest() to determine whether the process is active or idle.
+#   Compute CPU usage for the target process over a one-second window using
+#   deltas from /proc/<pid>/stat.
 #
-# Responsibilities:
-#   * Capture initial utime/stime and timestamp.
-#   * Sleep exactly one second to establish a measurement window.
-#   * Capture final utime/stime and compute CPU percent based on clock ticks.
-#   * Return undef if the PID disappears during sampling.
-#
-# Non-Responsibilities:
-#   * Does NOT interpret CPU usage relative to thresholds.
-#   * Does NOT update rest or reset counters.
-#   * Does NOT handle multi-core normalization; raw percent is sufficient for
-#     rest detection.
-#
-# Inputs:
-#   (object attributes)
-#     pid - Target process ID.
+# Behavior:
+#   - Capture initial process CPU time and timestamp.
+#   - Wait one second to establish the sampling window.
+#   - Capture final process CPU time and calculate CPU percentage.
+#   - Return undef if the process disappears or sampling fails.
 #
 # Returns:
-#   <cpu_percent> - Floating-point CPU usage over the 1-second window.
-#   undef         - If PID disappears or sampling fails.
+#   CPU percentage on success.
+#   undef when the process disappears or sampling fails.
 #
 # Notes:
 #   - Uses getconf CLK_TCK when available; defaults to 100 ticks.
-#   - Must remain deterministic and free of external dependencies.
+#   - CPU percentage is not normalized by CPU count and may exceed 100%
+#     when the process uses multiple CPUs.
 ################################################################################
 sub _sample_cpu {
     my ($self) = @_;
+
     my $pid = $self->{pid};
 
     return undef unless -e "/proc/$pid";
 
-    my ($u1, $s1) = $self->_read_proc_stat() or return undef;
+    my ($u1, $s1) = $self->_read_proc_stat();
+    return undef unless defined $u1 && defined $s1;
+
     my $t1 = time;
 
     sleep 1;
 
-    my ($u2, $s2) = $self->_read_proc_stat() or return undef;
+    my ($u2, $s2) = $self->_read_proc_stat();
+    return undef unless defined $u2 && defined $s2;
+
     my $t2 = time;
 
     my $delta_proc = ($u2 + $s2) - ($u1 + $s1);
     my $delta_time = $t2 - $t1;
 
+    return undef unless $delta_time > 0;
+
     my $ticks = _clock_ticks();
+
     my $cpu = ($delta_proc / $ticks) / $delta_time * 100;
 
     return $cpu;
@@ -232,155 +325,122 @@ sub _sample_cpu {
 # Subroutine: _clock_ticks
 #
 # Purpose:
-#   Determine the system clock tick rate used by the kernel to represent
-#   process CPU time in /proc/<pid>/stat. This value is required to convert
-#   utime/stime deltas into seconds when computing CPU usage. Most Linux
-#   systems report 100 ticks per second, but this routine queries the system
-#   explicitly for correctness.
-#
-# Responsibilities:
-#   * Invoke "getconf CLK_TCK" to retrieve the kernel clock tick rate.
-#   * Provide a deterministic fallback of 100 ticks if the query fails.
-#
-# Non-Responsibilities:
-#   * Does NOT validate the returned tick value.
-#   * Does NOT cache results; callers may invoke repeatedly.
-#   * Does NOT perform any CPU sampling or PID checks.
-#
-# Inputs:
-#   None.
+#   Obtain the kernel clock tick rate used by /proc/<pid>/stat.
 #
 # Returns:
-#   <ticks> - Integer clock tick rate (from getconf or fallback).
-#
-# Notes:
-#   - Linux-only; relies on getconf availability.
-#   - Must remain deterministic and contributor-safe.
+#   The system clock tick rate, or 100 when it cannot be determined.
 ################################################################################
 sub _clock_ticks {
     my $ticks = `getconf CLK_TCK 2>/dev/null`;
-    chomp $ticks;
+
+    chomp $ticks if defined $ticks;
+
     return $ticks || 100;
 }
-
 
 ################################################################################
 # Subroutine: _debug_snapshot
 #
 # Purpose:
-#   Emit a diagnostic snapshot of the current sampling cycle, including CPU
-#   usage, rest/reset counters, and cycle number. This routine is used only
-#   when verbose mode is enabled and is intended for human inspection during
-#   troubleshooting.
+#   Emit a diagnostic snapshot for the current CPU-monitor cycle.
 #
-# Responsibilities:
-#   * Print a consistent, contributor-safe snapshot format.
-#   * Reflect the current state of the monitoring loop without altering it.
-#
-# Non-Responsibilities:
-#   * Does NOT modify counters or influence state machine behavior.
-#   * Does NOT perform any CPU sampling.
-#   * Does NOT validate inputs.
+# Behavior:
+#   - Writes to STDOUT when verbose mode is enabled.
+#   - Writes to the monitor log when output logging is enabled.
 #
 # Inputs:
-#   percent      - CPU usage for the current sample.
-#   rest_count   - Current consecutive rest counter.
-#   reset_count  - Number of times rest counter has been reset.
-#   cycle        - Current sampling cycle number.
+#   percent     CPU usage for the current sample.
+#   rest_count  Current consecutive-rest count.
+#   reset_count Number of reset-threshold samples encountered.
+#   cycle       Current sampling cycle.
 #
 # Returns:
 #   None.
-#
-# Notes:
-#   - Output is suppressed unless verbose mode is enabled.
-#   - Must remain stable for log parsing and contributor readability.
 ################################################################################
 sub _debug_snapshot {
     my ($self, $percent, $rest_count, $reset_count, $cycle) = @_;
-    return unless $self->{verbose};
+
+    return unless $self->{verbose} || defined $self->{output_fh};
 
     my $ts = scalar localtime();
-    print "============================================================\n";
-    print "===================== CPU Monitor ==========================\n";
-    print "============================================================\n";
-    print "Date Time Stamp:         $ts\n";
-    print "Number of process polls: $cycle\n";
-    print "DB Procress ID:          $self->{pid}\n";
-    print "Current CPU Usage:       " . sprintf("%.2f", $percent) . "%\n";
-    print "Rest Count:              $rest_count\n";
-    print "Reset Count:             $reset_count\n";
-    print "\n";
+
+    my $text =
+          "============================================================\n"
+        . "===================== CPU Monitor ==========================\n"
+        . "============================================================\n"
+        . "Date Time Stamp:         $ts\n"
+        . "Number of process polls: $cycle\n"
+        . "DB Process ID:           $self->{pid}\n"
+        . "Current CPU Usage:       " . sprintf("%.2f", $percent) . "%\n"
+        . "Rest Count:              $rest_count\n"
+        . "Reset Count:             $reset_count\n"
+        . "\n";
+
+    $self->_emit($text);
+}
+
+################################################################################
+# Subroutine: _finish
+#
+# Purpose:
+#   Emit the final monitor message, close the optional log, and return the
+#   supplied status code.
+#
+# Inputs:
+#   status  CpuMonitor status code.
+#   message Final lifecycle message.
+#
+# Returns:
+#   The supplied status code.
+################################################################################
+sub _finish {
+    my ($self, $status, $message) = @_;
+
+    $self->_emit($message) if defined $message;
+    $self->_close_output();
+
+    return $status;
 }
 
 ################################################################################
 # Subroutine: wait_for_rest
 #
 # Purpose:
-#   Monitor a target PID and determine when the process has reached a stable
-#   "rest" state based on CPU usage. This routine implements the full state
-#   machine: sampling CPU usage, tracking consecutive rest cycles, resetting
-#   on spikes, and enforcing a maximum attempt limit. It provides a deterministic
-#   alternative to fixed sleeps during setup and iteration phases.
-#   This keeps setup and iteration work from bleeding into subsequent phases by
-#   ensuring the database process is truly idle before proceeding. It eliminates
-#   the guesswork inherent in fixed sleeps, which are typically tuned only for
-#   lower thread counts and become insufficient or unpredictable at higher
-#   concurrency levels, especially under write-heavy workloads.
+#   Monitor the target PID until the process reaches a stable rest state,
+#   maximum attempts are exhausted, or the process disappears.
 #
-# Behavior Contract:
-#   - CPU usage is measured using /proc/<pid>/stat over a 1-second window.
-#   - A sample is considered "at rest" when CPU usage <= rest_low.
-#   - A sample forces a reset when CPU usage >= rest_high.
-#   - The process is considered fully at rest only after
-#         consecutive_needed
-#     consecutive rest samples.
-#   - Monitoring stops when:
-#         * rest condition is satisfied,
-#         * max_attempts is reached, or
-#         * the PID disappears.
-#
-# Responsibilities:
-#   * Drive the sampling loop and enforce all thresholds.
-#   * Maintain rest and reset counters.
-#   * Emit optional verbose snapshots for diagnostics.
-#   * Return a deterministic status code describing the outcome.
-#
-# Non-Responsibilities:
-#   * Does NOT validate PID existence beyond checking /proc/<pid>.
-#   * Does NOT attempt to restart or manage the target process.
-#   * Does NOT perform any timing beyond the sampling window and interval.
-#   * Does NOT modify global TAF state; caller interprets return codes.
-#
-# Inputs:
-#   (object attributes)
-#     pid                - Target process ID.
-#     rest_low           - CPU percent threshold considered "at rest".
-#     rest_high          - CPU percent threshold that forces a reset.
-#     consecutive_needed - Number of consecutive rest samples required.
-#     max_attempts       - Maximum sampling cycles before giving up.
-#     interval           - Sleep duration between cycles.
-#     verbose            - Enable diagnostic output.
+# Behavior:
+#   - Opens an optional timestamped output file at the start.
+#   - Samples process CPU usage once per cycle.
+#   - Tracks consecutive low-CPU samples.
+#   - Resets the rest counter when CPU reaches the high threshold.
+#   - Preserves snapshots and the final result when output logging is enabled.
 #
 # Returns:
-#   REST          - Process reached rest state.
-#   NOT_REST      - Max attempts reached without rest.
-#   NO_SUCH_PROC  - PID disappeared during monitoring.
-#   ERROR_UNKNOWN - Unexpected failure during sampling.
-#
-# Notes:
-#   - This routine is Linux-only; relies on /proc/<pid>/stat.
-#   - Designed to be called by Run.pm when CPU monitoring is enabled.
-#   - Must remain deterministic and contributor-safe.
+#   REST          Process reached the configured rest state.
+#   NOT_REST      Maximum attempts were exhausted.
+#   NO_SUCH_PROC  The process did not exist or disappeared.
+#   ERROR_UNKNOWN Unexpected monitoring failure.
 ################################################################################
 sub wait_for_rest {
     my ($self) = @_;
 
     my $pid = $self->{pid};
 
-    # PID missing or process already gone
+    $self->_open_output();
+
+    unless (defined $pid && $pid =~ /^\d+$/) {
+        return $self->_finish(
+            ERROR_UNKNOWN,
+            "CpuMonitor: invalid PID supplied for monitoring.\n"
+        );
+    }
+
     unless (-e "/proc/$pid") {
-        print "CpuMonitor: PID $pid does not exist at start of monitoring.\n" if $self->{verbose};
-        return NO_SUCH_PROC;
+        return $self->_finish(
+            NO_SUCH_PROC,
+            "CpuMonitor: PID $pid does not exist at start of monitoring.\n"
+        );
     }
 
     my $rest_count  = 0;
@@ -390,39 +450,67 @@ sub wait_for_rest {
 
         my $percent = $self->_sample_cpu();
 
-        # Process disappeared during sampling
         unless (defined $percent) {
-            print "CpuMonitor: PID $pid disappeared during sampling at cycle $cycle.\n" if $self->{verbose};
-            return NO_SUCH_PROC;
+            return $self->_finish(
+                NO_SUCH_PROC,
+                "CpuMonitor: PID $pid disappeared during sampling "
+                . "at cycle $cycle.\n"
+            );
         }
 
-        # At-rest sample
         if ($percent <= $self->{rest_low}) {
 
             $rest_count++;
-            $self->_debug_snapshot($percent, $rest_count, $reset_count, $cycle);
+
+            $self->_debug_snapshot(
+                $percent,
+                $rest_count,
+                $reset_count,
+                $cycle
+            );
 
             if ($rest_count >= $self->{consecutive_needed}) {
-                print "CpuMonitor: PID $pid reached rest state after $cycle cycles.\n" if $self->{verbose};
-                return REST;
+                return $self->_finish(
+                    REST,
+                    "CpuMonitor: PID $pid reached rest state "
+                    . "after $cycle cycles.\n"
+                );
             }
 
         }
-        # Reset condition
         elsif ($percent >= $self->{rest_high}) {
 
             $rest_count = 0;
             $reset_count++;
-            $self->_debug_snapshot($percent, $rest_count, $reset_count, $cycle);
+
+            $self->_debug_snapshot(
+                $percent,
+                $rest_count,
+                $reset_count,
+                $cycle
+            );
+        }
+        else {
+            # CPU is between the low and high thresholds. Preserve the
+            # existing rest/reset state and record the sample.
+            $self->_debug_snapshot(
+                $percent,
+                $rest_count,
+                $reset_count,
+                $cycle
+            );
         }
 
         sleep $self->{interval};
     }
 
-    # Max attempts exhausted
-    print "CpuMonitor: PID $pid did not reach rest state after $self->{max_attempts} cycles.\n" if $self->{verbose};
-    return NOT_REST;
+    return $self->_finish(
+        NOT_REST,
+        "CpuMonitor: PID $pid did not reach rest state after "
+        . "$self->{max_attempts} cycles.\n"
+    );
 }
+
 #############################################################################
 # Module terminator
 #############################################################################

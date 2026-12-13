@@ -3,7 +3,7 @@ package TAF::TestSuiteManagement;
 # TAF::TestSuiteManagement
 #
 # Created: December 2025
-# Last Modified: January 2026
+# Last Modified: November 2026
 #
 # This file is part of the Test Automation Framework (TAF).
 # Copyright (c) 2025-2026 MariaDB Foundation and Jonathan "jeb" Miller
@@ -103,7 +103,7 @@ use TAF::Logging qw(PrintError
                     StageEnd
                     TAFMsg);
 
-our $VERSION = '2.0';
+our $VERSION = '5.0';
 
 #===============================================================================
 #                 Keys of interest from readme.txt
@@ -558,6 +558,10 @@ sub ParseTestSuiteMetadata {
         $line_no++;
         chomp $line;
 
+        # Ignore comments and blank lines.
+        next if $line =~ /^\s*#/;
+        next if $line =~ /^\s*$/;
+
         # key:value
         if ($line =~ /^\s*([^:]+?)\s*:\s*(.*)$/) {
             my ($raw_key, $value) = ($1, $2);
@@ -712,7 +716,7 @@ sub ListSuites {
     }
     TAF::Logging::Print("");
 
-    main::QuickExit();
+    main::QuickExit("",OK);
 }
 
 #===============================================================================
@@ -781,7 +785,7 @@ sub ListSuitesTests {
      
              my $res = LoadTestSuite($suite,$dirs_ref,$files_ref,$flags_ref);
              if($res == ERROR){
-                  main::QuickExit("Loading test suite returned ERROR, please investigate!");
+                  main::QuickExit("Loading test suite returned ERROR, please investigate!",ERROR);
              }
      
              my $defaultTests = main::GetDefaultTests();
@@ -810,7 +814,7 @@ sub ListSuitesTests {
              my $res = LoadTestSuite($suite2,
                                      $dirs_ref,$files_ref,$flags_ref);
              if($res == ERROR){
-                  main::QuickExit("Loading test suite returned ERROR, please investigate!");
+                  main::QuickExit("Loading test suite returned ERROR, please investigate!",ERROR);
              }
      
              my $defaultTests = main::GetDefaultTests();
@@ -833,7 +837,7 @@ sub ListSuitesTests {
              }
              TAF::Logging::Print("\n\n");
     }
-    main::QuickExit();
+    main::QuickExit("",OK);
 }
 
 #===============================================================================
@@ -899,7 +903,7 @@ sub ListSuitesHelp {
         }
     }
 
-    main::QuickExit();
+    main::QuickExit("",OK);
 }
 
 #===============================================================================
@@ -929,8 +933,7 @@ sub ListTestTypes {
     TAF::Logging::Print("\t-----------------------------");
 
     if (!%testTypes) {
-        TAF::Logging::Print("\tNo test types are currently defined.");
-        main::QuickExit("ERROR!");
+        main::QuickExit("No test types are currently defined ERROR!",ERROR);
     }
 
     foreach my $key (sort keys %testTypes) {
@@ -942,7 +945,7 @@ sub ListTestTypes {
     $m .= " and has no effect on actual test execution.\n";
     TAF::Logging::Print($m);
 
-    main::QuickExit();
+    main::QuickExit("",OK);
 }
 
 #===============================================================================

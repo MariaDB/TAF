@@ -1,10 +1,10 @@
 package taf.backend.parser;
 /******************************************************************************
  * Parser.java
- * TAF-Backend-Parser Version: 1.0
+ * TAF-Backend-Parser Version: 5.0
  * 
  * Created: May 2026
- * Last Modified: June 2026
+ * Last Modified: November 2026
  *
  * This file is part of the Test Automation Framework (TAF).
  * Copyright (c) 2026 MariaDB Foundation and Jonathan "jeb" Miller
@@ -84,13 +84,14 @@ public class Parser {
 
         // Convert Ruby => List<Map<String,Object>>
         List<Map<String, Object>> runs = RubyHashConverter.convertToList(raw);
-        TafBackendCli.debug("Runs parsed: " + runs.size());
-        TafBackendCli.debug("First run keys: " + runs.get(0).keySet());
 
         if (runs == null || runs.isEmpty()) {
             throw new IllegalArgumentException("No runs found in: " + filename);
         }
 
+        TafBackendCli.debug("Runs parsed: " + runs.size());
+        TafBackendCli.debug("First run keys: " + runs.get(0).keySet());
+             
         // First run contains global metadata
         Map<String, Object> first = runs.get(0);
         Map<String, Object> meta = castMap(first.get("metadata"));
@@ -199,7 +200,7 @@ public class Parser {
         // Connector + thread list (command line precedence)
         // ------------------------------------------------------------
         tr.connector  = asString(meta.get("connector"));
-        tr.threadList = extractThreadList(meta);
+        tr.threadList = extractThreadList(tr.testRunPropertiesContents);
 
         // ------------------------------------------------------------
         // Workload-specific adjustments
@@ -313,35 +314,26 @@ public class Parser {
         return LocalDateTime.parse(ts, FLEX_TS);
     }
 
-    // Command-line–first thread list extraction:
-    // 1) taf.threads=...
-    // 2) --threads=...
-    // 3) metadata["threads"]
-    private static String extractThreadList(Map<String,Object> meta) {
-        String cmd = asString(meta.get("taf_commandline_literal"));
-        if (cmd != null) {
-
-            int idx = cmd.indexOf("taf.threads=");
-            if (idx >= 0) {
-                String sub = cmd.substring(idx + "taf.threads=".length());
-                int end = sub.indexOf(' ');
-                if (end > 0) sub = sub.substring(0, end);
-                return sub.trim();
-            }
-
-            idx = cmd.indexOf("--threads=");
-            if (idx >= 0) {
-                String sub = cmd.substring(idx + "--threads=".length());
-                int end = sub.indexOf(' ');
-                if (end > 0) sub = sub.substring(0, end);
-                return sub.trim();
-            }
+    private static String extractThreadList(String propertiesContents) {
+        if (propertiesContents == null) {
+            return null;
         }
 
-        Object t = meta.get("threads");
-        if (t != null) return t.toString();
+        String key = "taf.threads=";
+        int idx = propertiesContents.indexOf(key);
 
-        return null;
+        if (idx < 0) {
+            return null;
+        }
+
+        String value = propertiesContents.substring(idx + key.length());
+
+        int end = value.indexOf('|');
+        if (end >= 0) {
+            value = value.substring(0, end);
+        }
+
+        return value.trim();
     }
 
     private static String clientProgramFor(WorkloadType type) {

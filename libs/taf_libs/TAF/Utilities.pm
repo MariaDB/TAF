@@ -3,7 +3,7 @@ package TAF::Utilities;
 # TAF::Utilities
 #
 # Created: December 2025
-# Last Modified: August 2026
+# Last Modified: November 2026
 #
 # This file is part of the Test Automation Framework (TAF).
 # Copyright (c) 2025-2026 MariaDB Foundation and Jonathan "jeb" Miller
@@ -79,7 +79,7 @@ package TAF::Utilities;
 #       install-type inference pipeline and must remain stable unless
 #       coordinated with DatabaseSoftwareInstalls.
 #############################################################################
-our $VERSION = '4,0';
+our $VERSION = '5.0';
 #===============================================================================
 #                            Imports
 #===============================================================================
@@ -225,6 +225,8 @@ our @PLUGIN_BIN_PRIORITY = ('mariadbd', 'mysqld', 'postgres', 'sqlplus');
 #                     Database Related Actions
 #===============================================================================
 our @DbActions = (
+    "build-commits-install-start-db-run-tests",
+    "build-commits-install-start-db-build-client-run-tests",
     "install-init-db-exit",
     "install-init-start-db-exit",
     "install-init-start-db-run-tests",
@@ -247,6 +249,8 @@ our @DbActions = (
 #                           Install Actions
 #===============================================================================
 our @installActions = (
+    "build-commits-install-start-db-run-tests",
+    "build-commits-install-start-db-build-client-run-tests",
     "install-init-db-exit",
     "install-init-start-db-exit",
     "install-init-start-db-run-tests",
@@ -259,6 +263,7 @@ our @installActions = (
 our @initOptDirs =
 (
     "archive_path",
+    "build_packages_output_directory",
     "db_data_dir",
     "database_restore_image_dir",
     "db_runtime_dir",
@@ -1105,7 +1110,7 @@ sub HandleInfoFlags {
         my $frameworkPatch    = $ctx->{taf_var}{framework_patch};
         my $tarVer = "$frameworkVersion.$frameworkRevision.$frameworkPatch";
         TAF::Logging::Print(" TAF version: ".$tarVer);
-        main::QuickExit();
+        main::QuickExit("",OK);
     }
     # Present help to screen for user
     if($flags_ref->{help}){
@@ -1256,7 +1261,7 @@ sub ListActions {
     TAF::Logging::Print("\tUse --help for a complete listing of help options");
     TAF::Logging::Print("\t------------------------------------------------------------\n");
 
-    main::QuickExit();
+    main::QuickExit("",OK);
 }
 
 #===============================================================================
@@ -1636,6 +1641,42 @@ sub SetupVariables {
         }
     }
 
+    # Build Commit directory defaults
+    $options_ref->{build_packages_output_directory}
+        //= $dirs_ref->{working} . "builds/";
+
+    $options_ref->{commit_build_logs_directory}
+        //= $options_ref->{logs_dir};
+
+    $options_ref->{database_source_directory}
+        //= $dirs_ref->{working} . "database_source_code/";
+
+    # Resolve relative Build Commit directories against TAF working directory
+    for my $key (
+        qw(
+            build_packages_output_directory
+            commit_build_logs_directory
+            database_source_directory
+        )
+    ) {
+        if ($options_ref->{$key} =~ m{^\./}) {
+            $options_ref->{$key} =~ s{^\./}{};
+            $options_ref->{$key} =
+                $dirs_ref->{working} . $options_ref->{$key};
+        }
+
+        $options_ref->{$key} = TrailingSlash($options_ref->{$key});
+    }
+
+    # Resolve relative Build Commit script against TAF working directory
+    if (defined $options_ref->{commit_build_script}
+        && $options_ref->{commit_build_script} =~ m{^\./}) {
+
+        $options_ref->{commit_build_script} =~ s{^\./}{};
+        $options_ref->{commit_build_script} =
+            $dirs_ref->{working} . $options_ref->{commit_build_script};
+    }
+
     Print("SetupVariables complete") if $verbose;
 }
 
@@ -1970,36 +2011,43 @@ sub EnvironmentSetup  {
 #         Logical label used for log file naming and status messages.
 #
 #     $script
-#         Script path plus optional arguments. The first token must be an
-#         existing, regular, executable file.
+#         Script path plus optional arguments. Relative script paths are
+#         resolved against the TAF working/root directory. The resolved first
+#         token must be an existing, regular, executable file.
 #
 #     $logDir
 #         Directory where the log file (<label>.log) will be written.
 #
 # BEHAVIOR:
-#     - Extract the script path (first token) and validate:
+#     - Extract the script path (first token).
+#     - Resolve relative script paths against $dirs{working}.
+#     - Leave absolute script paths unchanged.
+#     - Validate the resolved script path:
 #           * Must exist
 #           * Must be a regular file
 #           * Must be executable
 #     - Validate that logDir exists and is a directory.
 #     - Construct the log file path without creating subdirectories.
-#     - Write start timestamp and script details to the log.
-#     - Execute the script, redirecting stdout/stderr to the log file.
+#     - Write start timestamp and resolved script details to the log.
+#     - Execute the resolved script, redirecting stdout/stderr to the log file.
 #     - Write end timestamp and elapsed seconds.
 #     - Normalize exit code and return OK or ERROR.
 #
 # RETURNS:
-#     OK on success; ERROR on any validation failure or non‑zero script exit.
+#     OK on success; ERROR on any validation failure or non-zero script exit.
 #
 # NOTES:
 #     - No lifecycle logging is performed.
 #     - Caller must ensure $logDir is valid and writable.
+#     - Relative script paths remain portable because they are resolved against
+#       the known TAF installation/root directory rather than the process CWD.
 #===============================================================================
 sub ExecuteOsScript {
     my ($ctx, $label, $script, $logDir) = @_;
 
-    my $u    = StageStart("ExecuteOsScript");
-    my $date = $ctx->{obj}{date};
+    my $u       = StageStart("ExecuteOsScript");
+    my $date    = $ctx->{obj}{date};
+    my $workdir = $ctx->{dirs}{working};
 
     # Strip surrounding quotes if present
     $script =~ s/^"//;
@@ -2008,19 +2056,33 @@ sub ExecuteOsScript {
     # Split into script path + arguments
     my ($scriptPath, $rest) = split(/\s+/, $script, 2);
 
-    # Validate script path
+    # Validate that a script path was supplied before attempting resolution.
     if (!defined $scriptPath || $scriptPath eq "") {
         PrintError($u."No script path provided for ".$label);
         return ERROR;
     }
+
+    # Resolve relative script paths against the TAF working directory.
+    if ($scriptPath !~ m{^/}) {
+        $scriptPath =~ s{^\./}{};
+        $scriptPath = TrailingSlash($workdir).$scriptPath;
+    }
+
+    # Rebuild command using resolved path and original arguments.
+    $script = $scriptPath;
+    $script .= " ".$rest if defined $rest && $rest ne "";
+
+    # Validate resolved script path
     if (! -e $scriptPath) {
         PrintError($u."Script not found: ".$scriptPath);
         return ERROR;
     }
+
     if (! -f $scriptPath) {
         PrintError($u."Not a regular file: ".$scriptPath);
         return ERROR;
     }
+
     if (! -x $scriptPath) {
         PrintError($u."Script is not executable: ".$scriptPath);
         return ERROR;
@@ -2047,10 +2109,12 @@ sub ExecuteOsScript {
     }
 
     my $start = $date->GetStartTime();
+
     print $fh "== ExecuteOsScript: ".$label." ==\n";
     print $fh "Script: ".$script."\n";
     print $fh "Start: ".$date->GetDateTime()."\n\n";
-    close($fh);  # flush header
+
+    close($fh);
 
     # Run script and append output
     my $cmd = $script." >>".$logFile." 2>&1";
@@ -2063,8 +2127,10 @@ sub ExecuteOsScript {
     }
 
     my $elapsed = $date->FigureElapsedTimeSeconds($start);
+
     print $fh "\nEnd: ".$date->GetDateTime()."\n";
     print $fh "Elapsed seconds: ".$elapsed."\n";
+
     close($fh);
 
     if ($rc != 0) {
@@ -2072,7 +2138,9 @@ sub ExecuteOsScript {
         return ERROR;
     }
 
-    PrintVerbose($u.$label." completed successfully in ".$elapsed." seconds");
+    PrintVerbose(
+        $u.$label." completed successfully in ".$elapsed." seconds"
+    );
 
     return OK;
 }
@@ -2118,7 +2186,7 @@ sub Usage {
     # If we find the help file, we print to screen
     if (defined $help_file && -e $help_file) {
         open my $fh, '<', $help_file or do {
-            main::QuickExit("\tERROR:USAGE DISPLAY ERROR: Cannot open $help_file: $!");
+            main::QuickExit("\tERROR:USAGE DISPLAY ERROR: Cannot open $help_file: $!",ERROR);
         };
         while (<$fh>) {
             chomp;
@@ -2127,10 +2195,10 @@ sub Usage {
         close($fh);
         print "\n";
     } else {
-        main::QuickExit("\t\nERROR: USAGE DISPLAY: help file is missing ($help_file)");
+        main::QuickExit("\t\nERROR: USAGE DISPLAY: help file is missing ($help_file)",ERROR);
     }
 
-    main::QuickExit();
+    main::QuickExit("",OK);
 }
 
 #===============================================================================
@@ -2162,7 +2230,7 @@ sub UsageError {
     my $message = shift;
 
     TAF::Logging::Print("\n\tUSAGE ERROR: $message");
-    main::QuickExit("\n\tRun \"perl taf.pl --help\" for usage options.\n");
+    main::QuickExit("\n\tRun \"perl taf.pl --help\" for usage options.\n",ERROR);
 }
 
 #===============================================================================
@@ -2295,6 +2363,9 @@ sub ValidateAndNormalizeCpuAffinity {
     my $raw    = $opts->{db_cpu_affinity};
     my $reason = "";
     my @normalized = ();
+
+    # Already normalized during an earlier database install in this run.
+    return OK if defined $raw && ref($raw) eq 'ARRAY';
 
     # Empty or whitespace-only is invalid
     if (!defined $raw || $raw =~ /^\s*$/) {
@@ -2445,7 +2516,7 @@ sub HandleDirectoryMaintenance {
     my $msg = "\n\tPurge action(s) complete";
     $msg = "\n\tPurge action(s) has failed. Please check logs" if $any_error;
 
-    QuickExit($msg);
+    main::QuickExit($msg,OK);
 }
 
 #===============================================================================

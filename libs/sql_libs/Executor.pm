@@ -3,7 +3,7 @@ package sql_libs::Executor;
 # sql_libs::Executor
 #
 # Created: January 2026
-# Last Modified: August 2026
+# Last Modified: November 2026
 #
 # This file is part of the Test Automation Framework (TAF).
 # Copyright (c) 2025-2026 MariaDB Foundation and Jonathan "jeb" Miller
@@ -71,7 +71,10 @@ package sql_libs::Executor;
 #     - Any expansion of SQL responsibilities must be reflected in this header
 #       and documented in the TAF manual.
 #############################################################################
-
+our $VERSION = '5.0';
+#-------------------------------------------------------------------------------
+#                            Imports
+#-------------------------------------------------------------------------------
 use strict;
 use warnings;
 use Carp;
@@ -195,54 +198,116 @@ sub DbExecuteNoReturnQuery {
     return _RunCommand($cmd, 0, $debug) ? ERROR : OK;
 }
 
-#===============================================================================
-#  DbExecuteSqlFile
+#-------------------------------------------------------------------------------
+# DbExecuteSqlFile
 #
-#  Purpose:
-#    Execute a SQL script file using the database client.
+# Execute a SQL file using the database client's native source-file mechanism.
 #
-#  Behavior:
-#    - Normalizes db_maker
-#    - Locates the correct client binary
-#    - Builds the client command line
-#    - Executes the SQL file using a client meta-command
-#    - Redirects all output to the specified output file
+# Path handling:
+#   - Absolute SQL file paths are honored as provided.
+#   - Relative SQL file paths are resolved against TAF's working directory.
+#   - The database client is executed from TAF's working directory so SQL files
+#     may safely use relative SOURCE paths such as:
 #
-#  Inputs:
-#    $ctx         : hashref with db_maker, install_dir, host, port_or_socket,
-#                   user, pass, extra_args, debug
-#    $sql_file    : path to SQL file to execute
-#    $output_file : full path to output file for client stdout/stderr
+#         SOURCE scripts/sql/mariadb/status/global_status_core.sql;
 #
-#  Returns:
-#    OK    (0) on success
-#    ERROR (1) on failure
-#===============================================================================
+#   - Relative output paths are converted to absolute paths before changing
+#     directories so output remains in the caller's requested location.
+#   - The caller's original working directory is always restored after command
+#     execution.
+#
+# Returns:
+#   OK    - SQL client execution completed successfully.
+#   ERROR - SQL client execution failed.
+#-------------------------------------------------------------------------------
 sub DbExecuteSqlFile {
     my ($ctx, $sql_file, $output_file) = @_;
-    croak "DbExecuteSqlFile requires ctx and sql_file" unless defined $sql_file && defined $ctx;
 
-    my $taf_var     = $ctx->{taf_var}   || {};
-    my $opt         = $ctx->{options}   || {};
+    croak "DbExecuteSqlFile requires ctx and sql_file"
+        unless defined $ctx && defined $sql_file;
+
+    my $taf_var = $ctx->{taf_var} || {};
+    my $opt     = $ctx->{options} || {};
+    my $dirs    = $ctx->{dirs}    || {};
 
     my $raw_maker   = $taf_var->{db_maker};
     my $install_dir = $opt->{db_software_install_dir};
     my $debug       = $opt->{tools_debug};
+    my $working_dir = $dirs->{working};
 
-    croak "DbExecuteSqlFile requires taf_var->{db_maker}" unless defined $raw_maker;
-    croak "DbExecuteSqlFile requires options->{db_software_install_dir}" unless defined $install_dir;
+    croak "DbExecuteSqlFile requires taf_var->{db_maker}"
+        unless defined $raw_maker;
+
+    croak "DbExecuteSqlFile requires options->{db_software_install_dir}"
+        unless defined $install_dir;
+
+    croak "DbExecuteSqlFile requires dirs->{working}"
+        unless defined $working_dir && -d $working_dir;
+
+    # Preserve an absolute SQL path exactly as supplied.
+    # Resolve relative SQL paths against the TAF working directory.
+    my $sql_path = $sql_file;
+
+    if (!File::Spec->file_name_is_absolute($sql_path)) {
+        $sql_path = File::Spec->catfile(
+            $working_dir,
+            $sql_path
+        );
+    }
+
+    unless (-f $sql_path) {
+        PrintError("SQL file not found: ".$sql_path);
+        return ERROR;
+    }
+
+    # Resolve the output path before changing directories so a relative
+    # output filename continues to refer to the caller's current directory.
+    my $output_path = $output_file;
+
+    if (defined $output_path &&
+        $output_path ne "" &&
+        !File::Spec->file_name_is_absolute($output_path)) {
+
+        $output_path = File::Spec->rel2abs($output_path);
+    }
 
     my $maker  = _NormalizeMaker($raw_maker);
     my $client = _FindClientBin($maker, $install_dir, $debug);
 
-    my $sql_cmd = '\\. '. $sql_file;
+    my $sql_cmd = '\. '.$sql_path;
 
     my $cmd = _BuildCommand($client, $sql_cmd, $ctx);
 
-    # Append output redirection
-    $cmd .= " > $output_file 2>&1";
+    # Append output redirection when requested.
+    if (defined $output_path && $output_path ne "") {
+        $cmd .= " > ".$output_path." 2>&1";
+    }
 
-    return _RunCommand($cmd, 0, $debug) ? ERROR : OK;
+    # Execute the SQL client from the TAF working directory.
+    # This allows SQL files to SOURCE other files using paths relative
+    # to the TAF root.
+    my $original_dir = Cwd::getcwd();
+
+    unless (chdir($working_dir)) {
+        PrintError(
+            "Unable to change directory to TAF working directory '".
+            $working_dir."': ".$!
+        );
+        return ERROR;
+    }
+
+    my $rc = _RunCommand($cmd, 0, $debug);
+
+    # Always restore the caller's original working directory.
+    unless (chdir($original_dir)) {
+        PrintError(
+            "Unable to restore working directory '".
+            $original_dir."': ".$!
+        );
+        return ERROR;
+    }
+
+    return $rc ? ERROR : OK;
 }
 
 #===============================================================================

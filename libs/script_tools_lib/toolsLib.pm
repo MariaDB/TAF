@@ -3,7 +3,7 @@ package toolsLib;
 # toolsLib
 #
 # Created: August 2025
-# Last Modified: March 2026
+# Last Modified: November 2026
 #
 # This file is part of the Test Automation Framework (TAF).
 # Copyright (c) 2025-2026 MariaDB Foundation and Jonathan "jeb" Miller
@@ -75,6 +75,10 @@ package toolsLib;
 #     - Any change to exported routines or module composition must be reflected
 #       in this header and in the TAF manual.
 #############################################################################
+our $VERSION = '5.0';
+#===============================================================================
+#                                Imports
+#===============================================================================
 use strict;
 use warnings;
 use FindBin qw($Bin);
@@ -103,7 +107,6 @@ require SecureCopy;
 require ClientCmakeBuild;
 
 # Constants and globals
-our $VERSION = '2.5';
 our @EXPORT = (
     #--- Build / Client ---
     qw(
@@ -1165,19 +1168,30 @@ sub SCopyFrom {
 # BEHAVIOR:
 #     - Validates required inputs (PID).
 #     - Constructs a CpuMonitor object with all thresholds and tunables.
-#     - Invokes wait_for_rest() and returns its status code directly.
+#     - Passes an optional output directory to CpuMonitor for timestamped
+#       CPU-monitor logging.
+#     - Invokes wait_for_rest() and maps its result to TAF OK/ERROR status.
 #
 # CONTRACT:
 #     - All parameters must be passed explicitly by the caller.
 #     - PID must be a valid integer.
-#     - No global state, no property lookups, no hidden defaults.
+#     - output is optional and, when supplied, identifies the directory where
+#       CpuMonitor writes its timestamped monitoring log.
+#     - No global state, no property lookups, no hidden TAF configuration.
+#
+# INPUTS:
+#     pid          Target database process ID.
+#     low          CPU percentage considered at rest.
+#     high         CPU percentage that resets the rest counter.
+#     consecutive  Consecutive rest samples required.
+#     max_attempts Maximum number of sampling cycles.
+#     interval     Seconds between sampling cycles.
+#     verbose      Enable CpuMonitor diagnostic output to STDOUT.
+#     output       Optional directory for the CpuMonitor log.
 #
 # RETURNS:
-#     Whatever CpuMonitor->wait_for_rest() returns:
-#         REST
-#         NOT_REST
-#         NO_SUCH_PROC
-#         ERROR_UNKNOWN
+#     OK    if CpuMonitor reports REST.
+#     ERROR if CpuMonitor reports NOT_REST, NO_SUCH_PROC, or ERROR_UNKNOWN.
 ###############################################################################
 sub WatchDbCpuUsage {
     my (%args) = @_;
@@ -1193,12 +1207,15 @@ sub WatchDbCpuUsage {
         max_attempts       => $args{max_attempts},
         interval           => $args{interval},
         verbose            => $args{verbose},
+        output             => $args{output},
     );
 
     my $rc = $monitor->wait_for_rest();
 
-    return OK    if $rc == CpuMonitor::REST;
-    return ERROR;   # NOT_REST, NO_SUCH_PROC, ERROR_UNKNOWN all treated as ERROR
+    return OK if $rc == CpuMonitor::REST;
+
+    # NOT_REST, NO_SUCH_PROC, and ERROR_UNKNOWN are TAF errors.
+    return ERROR;
 }
 
 ################################################################################

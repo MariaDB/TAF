@@ -3,7 +3,7 @@ package TAF::DatabaseSoftwareInstalls;
 # TAF::DatabaseSoftwareInstalls
 #
 # Created: Nov 2025
-# Last Modified: October 2026
+# Last Modified: November 2026
 #
 # This file is part of the Test Automation Framework (TAF).
 # Copyright (c) 2025-2026 MariaDB Foundation and Jonathan "jeb" Miller
@@ -81,7 +81,7 @@ package TAF::DatabaseSoftwareInstalls;
 #     - Runtime DB lifecycle management is intentionally out of scope and
 #       belongs in suite-specific or plugin-specific modules.
 #############################################################################
-our $VERSION = '4.2';
+our $VERSION = '5.0';
 #===============================================================================
 #                                Imports
 #===============================================================================
@@ -136,6 +136,7 @@ our @EXPORT = qw(
     HandleInstallMaintenanceFlags
     ReadActiveInstallMarker
     ResolveAndValidateInstall
+    SetActiveInstall
  );
  
 #===============================================================================
@@ -365,19 +366,75 @@ sub DoInstall {
     }
 
     my $final_install_path = File::Spec->catdir($root_dir, $install_dir_name);
-    
+
+
     if (-d $final_install_path) {
-        Print("");
-        Print(TAF_DBSI."ERROR: Install directory already exists: $final_install_path");
-        Print("");
-        Print("\tRefusing to install.");
-        Print("");
-        Print("\tYou must either:");
-        Print("\t 1. Use the existing install");
-        Print("\t 2. Remove/delete the existing install");
-        Print("\t 3. Or run an update via --db-software-update-install");
-        Print("");
-        return ERROR;
+
+        my $replace_existing =
+            $ctx->{options}{db_software_installer_replace_existing};
+
+        if (
+            defined $replace_existing &&
+            (
+                $replace_existing eq '1' ||
+                lc($replace_existing) eq 'true'
+            )
+        ) {
+            Print("");
+            Print(
+                TAF_DBSI .
+                "Install directory already exists: $final_install_path"
+            );
+            Print(
+                TAF_DBSI .
+                "Replace existing install is enabled."
+            );
+            Print(
+                TAF_DBSI .
+                "Removing existing install: $final_install_path"
+            );
+
+            my $rc = system(
+                'rm',
+                '-rf',
+                '--',
+                $final_install_path
+            );
+
+            if ($rc != 0 || -e $final_install_path) {
+                PrintError(
+                    TAF_DBSI .
+                    "Unable to remove existing install: $final_install_path"
+                );
+                return ERROR;
+            }
+
+            Print(
+                TAF_DBSI .
+                "Existing install removed successfully."
+            );
+            Print("");
+        }
+        else {
+            Print("");
+            Print(
+                TAF_DBSI .
+                "ERROR: Install directory already exists: $final_install_path"
+            );
+            Print("");
+            Print("\tRefusing to install.");
+            Print("");
+            Print("\tYou must either:");
+            Print("\t 1. Use the existing install");
+            Print("\t 2. Remove/delete the existing install");
+            Print("\t 3. Run an update via --db-software-update-install");
+            Print(
+                "\t 4. Enable taf.db_software_installer_replace_existing"
+            );
+            Print("");
+
+            return ERROR;
+        }
     }
 
     # See if there are leftovers from previous and warn users
@@ -471,42 +528,42 @@ sub HandleInstallMaintenanceFlags {
     if ($flags_ref->{list_active_db_install}) {
         Print("Showing current active database software install");
         _ListActiveInstall($ctx);
-        main::QuickExit();
+        main::QuickExit("",OK);
     }
 
     # Entry point: list all database software installs
     if ($flags_ref->{list_db_installs}) {
         Print("Listing database software installs");
         _ListDatabaseSoftwareInstalls($ctx);
-        main::QuickExit();
+        main::QuickExit("",OK);
     }
 
     # Entry point: interactively remove one or more installs
     if ($flags_ref->{remove_db_installs}) {
         Print("\n\tRemoving database software installs");
         _RemoveDatabaseSoftwareInstall($ctx);
-        main::QuickExit();
+        main::QuickExit("",OK);
     }
 
     # Entry point: remove ALL installs (non-interactive, safety-gated)
     if ($flags_ref->{remove_all_db_installs}) {
         Print("\n\tRemoving ALL database software installs");
         _RemoveAllDatabaseSoftwareInstall($ctx);
-        main::QuickExit();
+        main::QuickExit("",OK);
     }
 
     # Entry point: choose which install becomes the active one
     if ($flags_ref->{set_active_db_install}) {
         Print("Setting active database software install");
         ChooseActiveDatabaseSoftwareInstall($ctx);
-        main::QuickExit();
+        main::QuickExit("",OK);
     }
 
     # Entry point: perform a fresh install (requires packages)
     if ($flags_ref->{db_software_install}) {
 
         unless ($options_ref->{db_software_install_packages}) {
-            main::QuickExit("\nERROR: --db-software-install requires --db-software-install-packages\n");
+            main::QuickExit("\nERROR: --db-software-install requires --db-software-install-packages\n",ERROR);
         }
 
         # Expand leading ~ to HOME for convenience
@@ -516,9 +573,9 @@ sub HandleInstallMaintenanceFlags {
         my $rc = DoInstall($ctx);
 
         if ($rc != OK) {
-            main::QuickExit("\nERROR: Installing hit an error, please investigate\n");
+            main::QuickExit("\nERROR: Installing hit an error, please investigate\n",ERROR);
         } else {
-            main::QuickExit("\nInstall has completed. Happy benchmarking!\n");
+            main::QuickExit("\nInstall has completed. Happy benchmarking!\n",OK);
         }
     }
 
@@ -527,11 +584,11 @@ sub HandleInstallMaintenanceFlags {
         Print("Updating an existing database software install");
 
         unless ($options_ref->{db_software_install_packages}) {
-            main::QuickExit("\nERROR: --db-software-install requires --db-software-install-packages\n");
+            main::QuickExit("\nERROR: --db-software-install requires --db-software-install-packages\n",ERROR);
         }
 
         UpdateDatabaseSoftwareInstall($ctx);
-        main::QuickExit();
+        main::QuickExit("",OK);
     }
 }
 
@@ -696,6 +753,43 @@ sub ReadActiveInstallMarker {
 
     chomp $path;
     return $path;
+}
+
+#===============================================================================
+# SetActiveInstall
+#
+# PURPOSE:
+#     Public wrapper for activating a specific database software installation.
+#     Provides framework callers with a stable interface while keeping install
+#     resolution, validation, and persistence logic internal.
+#
+# PARAMETERS:
+#     $ctx
+#         Full TAF context hashref.
+#
+#     $install
+#         Absolute install path or relative install name to activate.
+#
+# BEHAVIOR:
+#     - Delegates install activation to _SetActiveInstall().
+#     - Performs no duplicate install resolution or persistence logic.
+#
+# RETURNS:
+#     OK
+#         Install was resolved, validated, persisted, and activated.
+#
+#     ERROR
+#         Install activation failed.
+#
+# NOTES:
+#     - This is the public framework interface to _SetActiveInstall().
+#     - Callers should use this routine rather than calling the private
+#       _SetActiveInstall() implementation directly.
+#===============================================================================
+sub SetActiveInstall {
+    my ($ctx, $install) = @_;
+
+    return _SetActiveInstall($ctx, $install);
 }
 
 #===============================================================================

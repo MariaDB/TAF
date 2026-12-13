@@ -3,7 +3,7 @@ package TAF::Logging;
 # TAF::Logging
 #
 # Created: December 2025
-# Last Modified: January 2026
+# Last Modified: November 2026
 #
 # This file is part of the Test Automation Framework (TAF).
 # Copyright (c) 2025-2026 MariaDB Foundation and Jonathan "jeb" Miller
@@ -70,7 +70,7 @@ package TAF::Logging;
 #     - PrintError() and PrintWarning() must be used exactly once per error
 #       or warning event to maintain accurate counts.
 #############################################################################
-our $VERSION = '4.0';
+our $VERSION = '5.0';
 #===============================================================================
 #                                Imports
 #===============================================================================
@@ -478,7 +478,7 @@ sub PrintTafConfigToFile {
     my $files = $ctx->{files};
 
     # Always write run-state dump into the reports directory.
-    my $dump_dir = $dirs->{reports_directory};
+    my $dump_dir = $options->{reports_directory};
     unless ($dump_dir && -d $dump_dir) {
         PrintWarning("PrintTafConfigToFile: reports directory missing or invalid: " .
                      ($dump_dir // "<undef>"));

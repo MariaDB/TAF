@@ -5,8 +5,6 @@ package TAF::ActionWrappers;
 # Created: December 2025
 # Last Modified: November 2026
 #
-# Version: 4.0.1
-#
 # This file is part of the Test Automation Framework (TAF).
 # Copyright (c) 2025-2026 MariaDB Foundation and Jonathan "jeb" Miller
 #
@@ -83,7 +81,7 @@ package TAF::ActionWrappers;
 #     - This module intentionally contains no business logic; it is a pure
 #       orchestration layer.
 #############################################################################
-our $VERSION = '2.5';
+our $VERSION = '5.0';
 #-------------------------------------------------------------------------------
 #                            Imports
 #-------------------------------------------------------------------------------
@@ -120,11 +118,17 @@ our @EXPORT = qw(
 
     BuildClientExit
     BuildClientRun
+   
+    BuildBothServerClientInstallInitDBRunTests
+    BuildInstallInitStartDbRunTests
 
     InstallInitDbExit
     InstallInitStartDbExit
     InstallInitStartDbRunTests
     InstallInitStartDbBuildClientRunTests
+   
+    WalkInstallsInitStartDbRunTests
+    WalkInstallsInitStartDbBuildClientRunTests
 
     InitDbExit
     InitStartDbExit
@@ -306,6 +310,363 @@ sub BuildClientRun {
     return ERROR if _ClientSetup($ctx) != OK;
     return _Run($ctx);
 }
+
+#===============================================================================
+#                     Database Source Buid Actions
+#===============================================================================
+#===============================================================================
+# BuildInstallInitStartDbRunTests
+#
+# Purpose:
+#     Build, install, initialize, start, and test each configured database
+#     source commit.
+#
+# Parameters:
+#     $ctx : Framework context handle.
+#
+# Behavior:
+#     - Parses the configured commit list.
+#     - Builds one commit at a time.
+#     - Installs the generated software package.
+#     - Invalidates state associated with the previous active installation.
+#     - Initializes and starts the newly installed database.
+#     - Runs the configured tests.
+#     - Repeats the lifecycle for each commit.
+#
+# Returns:
+#     OK    : every configured commit completed the lifecycle successfully.
+#     ERROR : validation, build, install, initialization, startup, or testing
+#             failed.
+#===============================================================================
+sub BuildInstallInitStartDbRunTests {
+    my ($ctx) = @_;
+
+    my $commits = $ctx->{options}->{commits};
+
+    if (!defined $commits || $commits eq '' || lc($commits) eq 'undef') {
+        PrintError(
+            "ActionWrappers::BuildInstallInitStartDbRunTests -> " .
+            "No source commits were provided"
+        );
+        return ERROR;
+    }
+
+    my @commitsToBuild = ref($commits) eq 'ARRAY'
+        ? @{$commits}
+        : split(/\s*,\s*/, $commits);
+
+    @commitsToBuild = grep {
+        defined $_ && $_ =~ /\S/ && lc($_) ne 'undef'
+    } @commitsToBuild;
+
+    if (!@commitsToBuild) {
+        PrintError(
+            "ActionWrappers::BuildInstallInitStartDbRunTests -> " .
+            "No valid source commits were provided"
+        );
+        return ERROR;
+    }
+
+    foreach my $commit (@commitsToBuild) {
+
+        # Each commit begins a new test lifecycle.
+        $ctx->{state}->{initial_test_setup_done} = FALSE;
+
+        # A new database software installation is now active.
+        # Invalidate state resolved or loaded for the previous installation.
+        $ctx->{taf_var}->{db_software_install_resolved} = FALSE;
+        $ctx->{obj}->{db_plugin} = UNDEF;
+
+        # Run the cycle
+        return ERROR if _BuildCommit($ctx, $commit) != OK;
+        return ERROR if _installDbSfw($ctx) != OK;
+        return ERROR if _DbInit($ctx)  != OK;
+        return ERROR if _DbStart($ctx) != OK;
+        return ERROR if _Run($ctx)     != OK;
+        return ERROR if _DbStop($ctx)  != OK;
+    }
+
+    return OK;
+}
+
+#===============================================================================
+# BuildBothServerClientInstallInitDBRunTests
+#
+# Purpose:
+#     Build each configured database source commit, install and initialize the
+#     resulting database software, build/setup the test client, and run
+#     the configured tests against each database build.
+#
+# Parameters:
+#     $ctx : Framework context handle.
+#
+# Behavior:
+#     - Parses and validates the configured commit list.
+#     - Processes one database source commit at a time.
+#     - Resets per-test lifecycle state for each commit.
+#     - Invalidates database plugin and software-install state associated with
+#       the previously active database installation.
+#     - Builds the database software for the current source commit.
+#     - Installs the generated database software package.
+#     - Initializes and starts the newly installed database.
+#     - Builds/setups the test client
+#     - Runs the configured tests against the active database installation.
+#     - Stops the database after testing completes.
+#     - Repeats the database build/install/test lifecycle for each commit.
+#
+# Returns:
+#     OK    : every configured commit completed the lifecycle successfully.
+#     ERROR : commit validation, database build/install, initialization,
+#             startup, client setup, testing, or database shutdown failed.
+#===============================================================================
+sub BuildBothServerClientInstallInitDBRunTests {
+    my ($ctx) = @_;
+
+    my $commits = $ctx->{options}->{commits};
+
+    if (!defined $commits || $commits eq '' || lc($commits) eq 'undef') {
+        PrintError(
+            "ActionWrappers::BuildBothServerClientInstallInitDBRunTests -> " .
+            "No source commits were provided"
+        );
+        return ERROR;
+    }
+
+    my @commitsToBuild = ref($commits) eq 'ARRAY'
+        ? @{$commits}
+        : split(/\s*,\s*/, $commits);
+
+    @commitsToBuild = grep {
+        defined $_ && $_ =~ /\S/ && lc($_) ne 'undef'
+    } @commitsToBuild;
+
+    if (!@commitsToBuild) {
+        PrintError(
+            "ActionWrappers::BuildBothServerClientInstallInitDBRunTests -> " .
+            "No valid source commits were provided"
+        );
+        return ERROR;
+    }
+
+    foreach my $commit (@commitsToBuild) {
+
+        # Each commit begins a new test lifecycle.
+        $ctx->{state}->{initial_test_setup_done} = FALSE;
+
+        # A new database software installation is now active.
+        # Invalidate state resolved or loaded for the previous installation.
+        $ctx->{taf_var}->{db_software_install_resolved} = FALSE;
+        $ctx->{obj}->{db_plugin} = UNDEF;
+
+        # Run the database build/install/test cycle.
+        return ERROR if _BuildCommit($ctx, $commit) != OK;
+        return ERROR if _installDbSfw($ctx)          != OK;
+        return ERROR if _DbInit($ctx)                != OK;
+        return ERROR if _DbStart($ctx)               != OK;
+
+        # The test client only needs to be built/setup once.
+        return ERROR if _ClientSetup($ctx) != OK;
+        
+        # Run test cases
+        return ERROR if _Run($ctx)    != OK;
+        
+        # Bring db down
+        return ERROR if _DbStop($ctx) != OK;
+    }
+
+    return OK;
+}
+
+#===============================================================================
+# WalkInstallsInitStartDbRunTests
+#
+# Purpose:
+#     Walk a configured list of existing database software installations,
+#     activating, initializing, starting, testing, and shutting down each
+#     installation in sequence.
+#
+# Parameters:
+#     $ctx : Framework context handle.
+#
+# Behavior:
+#     - Reads the comma-delimited installs_to_walk option.
+#     - Validates that at least one install was provided.
+#     - For each configured install:
+#           * Reset test setup lifecycle state.
+#           * Invalidate install and database plugin state from the previous
+#             installation.
+#           * Activate the requested database software installation.
+#           * Initialize the database.
+#           * Start the database.
+#           * Run the configured test cases.
+#           * Shut down the database before advancing to the next install.
+#
+# Returns:
+#     OK
+#         Every configured installation completed the lifecycle successfully.
+#
+#     ERROR
+#         Validation, install activation, database initialization, startup,
+#         test execution, or shutdown failed.
+#
+# Notes:
+#     - Existing database software installations are reused; no source build
+#       or database software installation is performed by this action.
+#     - Relative install names are resolved by DatabaseSoftwareInstalls.
+#     - Each installation begins a new test lifecycle.
+#===============================================================================
+sub WalkInstallsInitStartDbRunTests {
+    my ($ctx) = @_;
+
+    my $installs = $ctx->{options}->{installs_to_walk};
+
+    if (!defined $installs || $installs eq '' || lc($installs) eq 'undef') {
+        PrintError(
+            "ActionWrappers::WalkInstallsInitStartDbRunTests -> " .
+            "No database software installs were provided"
+        );
+        return ERROR;
+    }
+
+    my @installsToWalk = ref($installs) eq 'ARRAY'
+        ? @{$installs}
+        : split(/\s*,\s*/, $installs);
+
+    @installsToWalk = grep {
+        defined $_ && $_ =~ /\S/ && lc($_) ne 'undef'
+    } @installsToWalk;
+
+    if (!@installsToWalk) {
+        PrintError(
+            "ActionWrappers::WalkInstallsInitStartDbRunTests -> " .
+            "No valid database software installs were provided"
+        );
+        return ERROR;
+    }
+
+    foreach my $install (@installsToWalk) {
+
+        # Each install begins a new test lifecycle.
+        $ctx->{state}->{initial_test_setup_done} = FALSE;
+
+        # A different database software installation is becoming active.
+        # Invalidate state resolved or loaded for the previous installation.
+        $ctx->{taf_var}->{db_software_install_resolved} = FALSE;
+        $ctx->{obj}->{db_plugin} = UNDEF;
+
+        # Run the cycle.
+        return ERROR
+            if TAF::DatabaseSoftwareInstalls::SetActiveInstall($ctx, $install) != OK;
+
+        return ERROR if _DbInit($ctx)  != OK;
+        return ERROR if _DbStart($ctx) != OK;
+        return ERROR if _Run($ctx)     != OK;
+        return ERROR if _DbStop($ctx)  != OK;
+    }
+
+    return OK;
+}
+
+#===============================================================================
+# WalkInstallsInitStartDbBuildClientRunTests
+#
+# Purpose:
+#     Walk a configured list of existing database software installations,
+#     activating, initializing, starting, building/setting up the test client,
+#     testing, and shutting down each installation in sequence.
+#
+# Parameters:
+#     $ctx : Framework context handle.
+#
+# Behavior:
+#     - Reads the comma-delimited installs_to_walk option.
+#     - Validates that at least one install was provided.
+#     - For each configured install:
+#           * Reset test setup lifecycle state.
+#           * Invalidate install and database plugin state from the previous
+#             installation.
+#           * Activate the requested database software installation.
+#           * Initialize the database.
+#           * Start the database.
+#           * Build/setup the test client for the active database installation.
+#           * Run the configured test cases.
+#           * Shut down the database before advancing to the next install.
+#
+# Returns:
+#     OK
+#         Every configured installation completed the lifecycle successfully.
+#
+#     ERROR
+#         Validation, install activation, database initialization, startup,
+#         client setup, test execution, or shutdown failed.
+#
+# Notes:
+#     - Existing database software installations are reused; no source build
+#       or database software installation is performed by this action.
+#     - The test client is rebuilt/setup for each active database installation.
+#     - Relative install names are resolved by DatabaseSoftwareInstalls.
+#     - Each installation begins a new test lifecycle.
+#===============================================================================
+sub WalkInstallsInitStartDbBuildClientRunTests {
+    my ($ctx) = @_;
+
+    my $installs = $ctx->{options}->{installs_to_walk};
+
+    if (!defined $installs || $installs eq '' || lc($installs) eq 'undef') {
+        PrintError(
+            "ActionWrappers::WalkInstallsInitStartDbBuildClientRunTests -> " .
+            "No database software installs were provided"
+        );
+        return ERROR;
+    }
+
+    my @installsToWalk = ref($installs) eq 'ARRAY'
+        ? @{$installs}
+        : split(/\s*,\s*/, $installs);
+
+    @installsToWalk = grep {
+        defined $_ && $_ =~ /\S/ && lc($_) ne 'undef'
+    } @installsToWalk;
+
+    if (!@installsToWalk) {
+        PrintError(
+            "ActionWrappers::WalkInstallsInitStartDbBuildClientRunTests -> " .
+            "No valid database software installs were provided"
+        );
+        return ERROR;
+    }
+
+    foreach my $install (@installsToWalk) {
+
+        # Each install begins a new test lifecycle.
+        $ctx->{state}->{initial_test_setup_done} = FALSE;
+
+        # A different database software installation is becoming active.
+        # Invalidate state resolved or loaded for the previous installation.
+        $ctx->{taf_var}->{db_software_install_resolved} = FALSE;
+        $ctx->{obj}->{db_plugin} = UNDEF;
+
+        # Activate the requested existing database software installation.
+        return ERROR
+            if TAF::DatabaseSoftwareInstalls::SetActiveInstall($ctx, $install) != OK;
+
+        # Initialize and start the active database installation.
+        return ERROR if _DbInit($ctx)  != OK;
+        return ERROR if _DbStart($ctx) != OK;
+
+        # Build/setup the test client for this active database installation.
+        return ERROR if _ClientSetup($ctx) != OK;
+
+        # Run the configured test cases.
+        return ERROR if _Run($ctx) != OK;
+
+        # Bring the database down before advancing to the next installation.
+        return ERROR if _DbStop($ctx) != OK;
+    }
+
+    return OK;
+}
+
 
 #===============================================================================
 #                          Install Actions
@@ -643,12 +1004,39 @@ sub ShutdownDbHard {
     return TAF::Database::DbStopHard($ctx);
 }
 
-
-
-
 #===============================================================================
 #                          Internal Subs
 #===============================================================================
+
+#===============================================================================
+# _BuildCommit
+#
+# Purpose:
+#     Build one database source commit into an installable package.
+#
+# Parameters:
+#     $ctx    : Framework context handle.
+#     $commit : Source commit to build.
+#
+# Behavior:
+#     - Delegates the build to TAF::BuildCommit::BuildCommit().
+#     - BuildCommit updates db_software_install_packages on success.
+#
+# Returns:
+#     OK    : commit build succeeded.
+#     ERROR : commit build failed.
+#===============================================================================
+sub _BuildCommit {
+    my ($ctx, $commit) = @_;
+
+    my $st = StageStart("ActionWrappers::_BuildCommit -> ");
+
+    my $rc = TAF::BuildCommit::BuildCommit($ctx, $commit);
+
+    StageEnd($st);
+
+    return $rc;
+}
 
 #===============================================================================
 # _EnsureInstallAndPlugin

@@ -2,8 +2,8 @@
 # hammerdb-tprocc.pm - HammerDB TPROCC Test Suite for TAF
 #
 # Created: October 2025
-# Last Modified: October 2026
-# Version: 4.1
+# Last Modified: December 2026
+# Version: 5.0
 #
 # This file is part of the Test Automation Framework (TAF).
 # Copyright (c) 2025-2026 MariaDB Foundation and Jonathan "jeb" Miller
@@ -98,7 +98,7 @@
 ## Metadata
 ## --------------------------------------------------------------------------
 our $properties_prefix = "hammerdb_tprocc";
-our $ts_version        = 4;
+our $ts_version        = 5;
 our $ts_revision       = 0;
 
 # Additional metadata (example placeholders, expand as needed)
@@ -109,7 +109,7 @@ our $client_version    = "HammerDB-6.0";
 my $TS_defaults_file = $Bin . "/properties/default/hammerdb_tprocc_default.properties";
 
 # Test lists
-our @defaultTests = qw(tprocc);
+our @defaultTests = qw(TPROCC);
 our @legalTests   = (@defaultTests);
 
 # Test Suite hammerdb_tprocc properties/options
@@ -745,77 +745,98 @@ sub GetReadmeMeta {
 # ParseResult
 #
 # PURPOSE:
-#     Parse the HammerDB run-results.out file for a given subdirectory and
-#     extract all primary and additional metrics into a structured array.
+#     Parse the normalized HammerDB run-results.out file for a completed
+#     iteration and return the benchmark and system metrics in the standard
+#     TAF metric structure.
 #
 # CONTRACT:
 #     - $subdir must contain run-results.out.
 #     - ParseSimpleMetric(), ParseNewordBlock(), and
-#       ParseTransactionBlock() must each return valid metric structures
-#       or undef.
-#     - Primary metric (NOPM) is optional but placed first if present.
+#       ParseTransactionBlock() must return standard TAF metric structures.
+#     - NOPM is the single primary metric and is returned first when present.
+#     - Any number of additional metrics may be returned.
+#     - Additional metrics include workload, transaction, and optional
+#       HammerDB CPU and I/O metrics written into run-results.out.
+#     - System metrics are optional. Older result files without the
+#       "System Metrics" section remain valid.
 #
 # WHEN CALLED:
-#     - After TestRun() completes and before TestPost() or result
-#       packaging.
+#     - During TAF result collection and report processing for a completed
+#       HammerDB TPROC-C iteration.
 #
 # INPUT:
-#     $subdir       Directory containing run-results.out.
+#     $subdir    Iteration results directory containing run-results.out.
 #
 # OUTPUT:
-#     Arrayref of metric hashrefs. Primary metric is first if found.
-#     Empty arrayref if file is missing or unreadable.
+#     Arrayref of standard TAF metric hashrefs.
+#     The primary NOPM metric is first when present, followed by additional
+#     metrics.
+#     Returns an empty arrayref if run-results.out is missing or unreadable.
 #
 # SIDE EFFECTS:
-#     - Emits verbose and error messages.
-#     - Uses StageStart() and StageEnd() for lifecycle logging.
+#     - Reads run-results.out.
+#     - Emits lifecycle and error messages.
 #-----------------------------------------------------------------------------
 sub ParseResult {
     my ($subdir) = @_;
-    my $_pr = StageStart($_me." -> ParseResult ->");
 
-    # Find results file
-    my $results_file = File::Spec->catfile($subdir, 'run-results.out');
+    my $_pr = StageStart($_me . " -> ParseResult ->");
+
+    my $results_file =
+        File::Spec->catfile($subdir, 'run-results.out');
+
     unless (-e $results_file) {
-        PrintError($_pr." Missing run-results.out in $subdir");
+        PrintError($_pr . " Missing run-results.out in $subdir");
+        StageEnd($_pr);
         return [];
     }
 
-    # Get data from file
     open my $fh, '<', $results_file or do {
-        PrintError($_pr." Cannot open $results_file: $!");
+        PrintError($_pr . " Cannot open $results_file: $!");
+        StageEnd($_pr);
         return [];
     };
+
     my @lines = <$fh>;
     close $fh;
 
-    # Process data
     my @results;
     my $primary;
-
-    # NEW: state flag to capture NEWORD detail line
     my $expect_neword_detail = 0;
 
     foreach my $line (@lines) {
-        $line =~ s/^\s+|\s+$//g;
-        next unless $line;
+        chomp $line;
+        $line =~ s/^\s+//;
+        $line =~ s/\s+$//;
 
+        next unless length $line;
+
+        #-------------------------------------------------------------
+        # Primary transaction marker.
+        # The following line contains the NEWORD transaction details.
+        #-------------------------------------------------------------
         if ($line =~ /^Primary Transaction:\s*NEWORD$/i) {
             $expect_neword_detail = 1;
             next;
         }
 
         if ($expect_neword_detail) {
-            if (my $parsed = ParseNewordBlock($line)) {
-               push @results, $parsed;
+            my @parsed = ParseNewordBlock($line);
+
+            if (@parsed) {
+                push @results, @parsed;
             }
+
             $expect_neword_detail = 0;
             next;
         }
 
+        #-------------------------------------------------------------
+        # Headline workload metrics.
+        #-------------------------------------------------------------
         if (my $metric = ParseSimpleMetric(
                 $line,
-                '^Elapsed Time \(ms\):\s*([\d.]+)',
+                '^Elapsed Time \(ms\):\s*([\d.]+)$',
                 'Elapsed_Time_ms',
                 'Total elapsed time',
                 'time',
@@ -827,7 +848,7 @@ sub ParseResult {
 
         if (my $metric = ParseSimpleMetric(
                 $line,
-                '^NOPM\s*\(.*?\):\s*([\d.]+)',
+                '^NOPM\s*\(.*?\):\s*([\d.]+)$',
                 'NOPM',
                 'New Orders Per Minute',
                 'throughput',
@@ -839,7 +860,7 @@ sub ParseResult {
 
         if (my $metric = ParseSimpleMetric(
                 $line,
-                '^TPM\s*\(.*?\):\s*([\d.]+)',
+                '^TPM\s*\(.*?\):\s*([\d.]+)$',
                 'TPM',
                 'Total Transactions Per Minute',
                 'throughput',
@@ -849,18 +870,100 @@ sub ParseResult {
             next;
         }
 
-        if ($line =~ /^\s*(\w+)\s+Calls:/) {
-            if (my @parsed = ParseTransactionBlock($line, $1)) {
+        #-------------------------------------------------------------
+        # Additional TPROC-C transaction metrics.
+        #-------------------------------------------------------------
+        if ($line =~ /^(\w+)\s+Calls:/) {
+            my $transaction = $1;
+            my @parsed =
+                ParseTransactionBlock($line, $transaction);
+
+            if (@parsed) {
                 push @results, @parsed;
             }
+
+            next;
+        }
+
+        #-------------------------------------------------------------
+        # Normalized HammerDB system metrics.
+        #
+        # Expected format:
+        #
+        # CPU_USR    Avg: 12.34  Min: 1.23  Max: 45.67
+        #            Samples: 100  Unit: %
+        #
+        # The actual line is written as one physical line by
+        # WriteMetricSummary().
+        #-------------------------------------------------------------
+        if ($line =~
+            /^(\S+)\s+
+              Avg:\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s+
+              Min:\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s+
+              Max:\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s+
+              Samples:\s*(\d+)\s+
+              Unit:\s*(.+)$/x) {
+
+            my (
+                $metric_name,
+                $average,
+                $minimum,
+                $maximum,
+                $samples,
+                $unit
+            ) = ($1, $2, $3, $4, $5, $6);
+
+            my $dimension =
+                $metric_name =~ /^CPU_/ ? 'cpu' : 'io';
+
+            my $description =
+                $metric_name =~ /^CPU_/
+                ? 'HammerDB CPU utilization'
+                : 'HammerDB I/O activity';
+
+            push @results,
+                {
+                    type        => 'additional',
+                    name        => "${metric_name}_avg",
+                    description => "$description average",
+                    dimension   => $dimension,
+                    unit        => $unit,
+                    value       => $average + 0,
+                },
+                {
+                    type        => 'additional',
+                    name        => "${metric_name}_min",
+                    description => "$description minimum",
+                    dimension   => $dimension,
+                    unit        => $unit,
+                    value       => $minimum + 0,
+                },
+                {
+                    type        => 'additional',
+                    name        => "${metric_name}_max",
+                    description => "$description maximum",
+                    dimension   => $dimension,
+                    unit        => $unit,
+                    value       => $maximum + 0,
+                },
+                {
+                    type        => 'additional',
+                    name        => "${metric_name}_samples",
+                    description => "$description sample count",
+                    dimension   => 'count',
+                    unit        => 'samples',
+                    value       => $samples + 0,
+                };
+
             next;
         }
     }
 
-    # Primary on top
-    unshift(@results, $primary) if $primary;
+    # Keep the primary result first.
+    unshift @results, $primary if $primary;
 
     StageEnd($_pr);
+
     return \@results;
 }
 
@@ -2148,6 +2251,123 @@ sub ParseProfileLog {
 }
 
 #-----------------------------------------------------------------------------
+# ProcessRunResults
+#
+# PURPOSE:
+#     Process the completed HammerDB TPROC-C workload output for one iteration
+#     and produce the normalized run-results.out file used by TAF reporting.
+#
+# CONTRACT:
+#     - $results_dir must contain hammerdbcli-log.txt from the completed run.
+#     - ParseHammerdbCliLog() must provide the primary workload results and
+#       transaction metrics.
+#     - HarvestJobArtifacts() must process any requested JSON and HTML
+#       artifacts.
+#     - ProcessHammerMetrics() may add optional CPU and I/O summary metrics
+#       when HammerDB metrics output is available.
+#     - WriteResultsText() must write the normalized result data to
+#       run-results.out.
+#     - Missing optional HammerDB metrics do not cause result processing to
+#       fail.
+#
+# WHEN CALLED:
+#     - After the HammerDB workload completes successfully.
+#     - Before TestRun() returns control to the TAF iteration lifecycle.
+#
+# INPUT:
+#     $results_dir    Results directory for the completed iteration.
+#
+# OUTPUT:
+#     OK              Results were processed and run-results.out was written.
+#     ERROR           Required result processing or artifact harvesting failed.
+#
+# SIDE EFFECTS:
+#     - May copy the HammerDB profile log into the iteration results directory.
+#     - May harvest requested JSON and HTML artifacts.
+#     - May process HammerDB CPU and I/O metrics when available.
+#     - Writes run-results.out.
+#     - Emits lifecycle, verbose, and error messages.
+#-----------------------------------------------------------------------------
+sub ProcessRunResults {
+    my ($results_dir) = @_;
+    my $_prr = StageStart($_me . " -> ProcessRunResults ->");
+
+    # Derive CLI log path
+    my $job_stdout_path =
+        File::Spec->catfile($results_dir, 'hammerdbcli-log.txt');
+
+    my $src  = '/tmp/hdbxtprofile.log';
+    my $dest = File::Spec->catfile($results_dir, 'hdbxtprofile.log');
+    my $out  = File::Spec->catfile($results_dir, 'run-results.out');
+
+    my $tjson =
+        File::Spec->catfile($results_dir, 'tcount.json');
+
+    my $pjson =
+        File::Spec->catfile($results_dir, 'timing.json');
+
+    # Profile log: copy if present, then delete tmp
+    if (-e $src) {
+        CopyAndCleanProfileLog($src, $dest);
+        unlink $src;
+    }
+
+    # Parse CLI log for primary and transaction metrics
+    my ($elapsed_ms, $nopm, $tpm, $tx) =
+        ParseHammerdbCliLog($job_stdout_path);
+
+    if (!defined $nopm || !defined $tpm) {
+        PrintError(
+            $_prr .
+            " ParseHammerdbCliLog failed: missing NOPM/TPM. " .
+            "Likely Vuser failures. Check hammerdbcli-log.txt."
+        );
+
+        StageEnd($_prr);
+        return ERROR;
+    }
+
+    # Extract optional JSON and HTML artifacts.
+    return ERROR
+        if HarvestJobArtifacts(
+            $job_stdout_path,
+            $results_dir
+        ) != OK;
+
+    # Build the complete normalized results structure.
+    my $result_data = {
+        elapsed_ms       => $elapsed_ms,
+        nopm             => $nopm,
+        tpm              => $tpm,
+        tx               => $tx,
+        tcount_json_path => (-e $tjson ? $tjson : undef),
+        timing_json_path => (-e $pjson ? $pjson : undef),
+    };
+
+    # Process optional HammerDB CPU and I/O metrics.
+    #
+    # ProcessHammerMetrics() returns 0 when no JOB METRICS JSON block
+    # exists. That is not an error because metrics collection is optional.
+    ProcessHammerMetrics(
+        $job_stdout_path,
+        $result_data
+    );
+
+    # Write normalized run-results.out.
+    WriteResultsText(
+        $out,
+        $result_data
+    ) or do {
+        PrintError($_prr . " Failed to write $out");
+        StageEnd($_prr);
+        return ERROR;
+    };
+
+    StageEnd($_prr);
+    return OK;
+}
+
+#-----------------------------------------------------------------------------
 # ParseSimpleMetric
 #
 # PURPOSE:
@@ -2336,6 +2556,8 @@ sub ParseTproccOutput {
     return \@results;
 }
 
+
+
 #-----------------------------------------------------------------------------
 # ParseTransactionBlock
 #
@@ -2479,87 +2701,6 @@ sub PresentNopmResult {
     return OK;
 }
 
-#-----------------------------------------------------------------------------
-# ProcessRunResults
-#
-# PURPOSE:
-#     Process all benchmark artifacts in the results directory, extract
-#     primary metrics from the CLI log, harvest job outputs, and write the
-#     final run-results.out summary. This routine coordinates profile log
-#     handling, metric extraction, artifact harvesting, and final result
-#     serialization.
-#
-# CONTRACT:
-#     - $results_dir must contain hammerdbcli-log.txt.
-#     - ParseHammerdbCliLog must return defined values for NOPM and TPM or
-#       this routine returns ERROR.
-#     - HarvestJobArtifacts must return OK or this routine returns ERROR.
-#     - If /tmp/hdbxtprofile.log exists, it will be copied to the results
-#       directory and then removed.
-#     - WriteResultsText must succeed or this routine returns ERROR.
-#
-# WHEN CALLED:
-#     - After a benchmark run completes, during the results processing
-#       phase where raw artifacts are converted into normalized output
-#       files.
-#
-# INPUT:
-#     $results_dir   Directory containing CLI logs and output artifacts.
-#
-# OUTPUT:
-#     - Writes run-results.out to $results_dir.
-#     - Writes hdbxtprofile.log if profiling output was present.
-#     - Returns OK on success or ERROR on failure.
-#
-# SIDE EFFECTS:
-#     - Removes /tmp/hdbxtprofile.log if present.
-#     - Writes multiple output files into $results_dir.
-#     - Emits StageStart and StageEnd markers for logging.
-#-----------------------------------------------------------------------------
-sub ProcessRunResults {
-    my ($results_dir) = @_;
-    my $_prr = StageStart($_me." -> WriteResultsText ->");
-
-    # Derive CLI log path if not provided (backward-compatible)
-    my $job_stdout_path = File::Spec->catfile($results_dir, 'hammerdbcli-log.txt');
-
-    my $src   = '/tmp/hdbxtprofile.log';
-    my $dest  = File::Spec->catfile($results_dir, 'hdbxtprofile.log');
-    my $out   = File::Spec->catfile($results_dir, 'run-results.out');
-    my $tjson = File::Spec->catfile($results_dir, 'tcount.json');
-    my $pjson = File::Spec->catfile($results_dir, 'timing.json');
-
-    # Profile log: copy if present, then delete tmp
-    if (-e $src) {
-        CopyAndCleanProfileLog($src, $dest);
-        unlink $src;
-    }
-
-    # Parse CLI log for all metrics
-    my ($elapsed_ms, $nopm, $tpm, $tx) = ParseHammerdbCliLog($job_stdout_path);
-    if (!defined $nopm || !defined $tpm) {
-        PrintError("ParseHammerdbCliLog failed: missing NOPM/TPM. Likely Vuser failures. Check hammerdbcli-log.txt.");
-        return ERROR;
-    }
-
-    # Extract results
-    return ERROR if HarvestJobArtifacts($job_stdout_path,$results_dir) != OK;
-
-    WriteResultsText(
-        $out,
-        {
-            elapsed_ms       => $elapsed_ms,
-            nopm             => $nopm,
-            tpm              => $tpm,
-            tx               => $tx,
-            tcount_json_path => (-e $tjson ? $tjson : undef),
-            timing_json_path => (-e $pjson ? $pjson : undef),
-        }
-    ) or return ERROR;
-
-    StageEnd($_prr);
-    return OK;
-}
 
 #-----------------------------------------------------------------------------
 # ResolveClientScriptDir
@@ -3173,6 +3314,7 @@ sub WriteJsonFile {
     }
 }
 
+
 #-----------------------------------------------------------------------------
 # WriteResultsText
 #
@@ -3209,35 +3351,290 @@ sub WriteJsonFile {
 #     - Emits StageStart and StageEnd markers for logging.
 #     - Overwrites any existing file at $out.
 #-----------------------------------------------------------------------------
+sub ProcessHammerMetrics {
+    my ($log_file, $d) = @_;
+    my $_pm = StageStart($_me . " -> ProcessHammerMetrics ->");
+
+    unless (defined $log_file && -e $log_file) {
+        StageEnd($_pm);
+        return 0;
+    }
+
+    unless (defined $d && ref $d eq 'HASH') {
+        PrintError($_pm . " Invalid result data structure");
+        StageEnd($_pm);
+        return 0;
+    }
+
+    open my $fh, '<', $log_file or do {
+        PrintError($_pm . " Cannot open $log_file: $!");
+        StageEnd($_pm);
+        return 0;
+    };
+
+    my @cpu_usr;
+    my @cpu_sys;
+    my @cpu_irq;
+    my @cpu_idle;
+    my @cpu_busy;
+    my @iops;
+    my @mbps;
+
+    my $in_metrics_block = 0;
+    my $metrics_block_found = 0;
+
+    while (my $line = <$fh>) {
+        if ($line =~ /===\s*JOB METRICS JSON START\s*===/) {
+            $in_metrics_block = 1;
+            $metrics_block_found = 1;
+            next;
+        }
+
+        if ($line =~ /===\s*JOB METRICS JSON END\s*===/) {
+            last;
+        }
+
+        next unless $in_metrics_block;
+
+        if ($line =~ /"usr%"\s*:\s*"?([+-]?(?:\d+(?:\.\d*)?|\.\d+))"?/) {
+            push @cpu_usr, 0 + $1;
+            next;
+        }
+
+        if ($line =~ /"sys%"\s*:\s*"?([+-]?(?:\d+(?:\.\d*)?|\.\d+))"?/) {
+            push @cpu_sys, 0 + $1;
+            next;
+        }
+
+        if ($line =~ /"irq%"\s*:\s*"?([+-]?(?:\d+(?:\.\d*)?|\.\d+))"?/) {
+            push @cpu_irq, 0 + $1;
+            next;
+        }
+
+        if ($line =~ /"idle%"\s*:\s*"?([+-]?(?:\d+(?:\.\d*)?|\.\d+))"?/) {
+            my $idle = 0 + $1;
+
+            push @cpu_idle, $idle;
+            push @cpu_busy, 100 - $idle;
+            next;
+        }
+
+        if ($line =~ /"iops"\s*:\s*"?([+-]?(?:\d+(?:\.\d*)?|\.\d+))"?/) {
+            push @iops, 0 + $1;
+            next;
+        }
+
+        if ($line =~ /"mbps"\s*:\s*"?([+-]?(?:\d+(?:\.\d*)?|\.\d+))"?/) {
+            push @mbps, 0 + $1;
+            next;
+        }
+    }
+
+    close $fh;
+
+    unless ($metrics_block_found) {
+        StageEnd($_pm);
+        return 0;
+    }
+
+    $d->{metrics} = {};
+
+    AddMetricSummary(
+        $d->{metrics},
+        'CPU_USR',
+        \@cpu_usr
+    );
+
+    AddMetricSummary(
+        $d->{metrics},
+        'CPU_SYS',
+        \@cpu_sys
+    );
+
+    AddMetricSummary(
+        $d->{metrics},
+        'CPU_IRQ',
+        \@cpu_irq
+    );
+
+    AddMetricSummary(
+        $d->{metrics},
+        'CPU_IDLE',
+        \@cpu_idle
+    );
+
+    AddMetricSummary(
+        $d->{metrics},
+        'CPU_BUSY',
+        \@cpu_busy
+    );
+
+    AddMetricSummary(
+        $d->{metrics},
+        'IOPS',
+        \@iops
+    );
+
+    AddMetricSummary(
+        $d->{metrics},
+        'IO_MBPS',
+        \@mbps
+    );
+
+    unless (keys %{$d->{metrics}}) {
+        delete $d->{metrics};
+        StageEnd($_pm);
+        return 0;
+    }
+
+    StageEnd($_pm);
+    return 1;
+}
+
+sub AddMetricSummary {
+    my ($metrics, $name, $values) = @_;
+
+    return unless defined $metrics && ref $metrics eq 'HASH';
+    return unless defined $values && ref $values eq 'ARRAY';
+    return unless @{$values};
+
+    my $total = 0;
+    my $minimum = $values->[0];
+    my $maximum = $values->[0];
+
+    foreach my $value (@{$values}) {
+        $total += $value;
+        $minimum = $value if $value < $minimum;
+        $maximum = $value if $value > $maximum;
+    }
+
+    $metrics->{$name} = {
+        AVG     => $total / scalar @{$values},
+        MIN     => $minimum,
+        MAX     => $maximum,
+        SAMPLES => scalar @{$values},
+    };
+
+    return 1;
+}
+
 sub WriteResultsText {
     my ($out, $d) = @_;
-    my $_wr = StageStart($_me." -> WriteResultsText ->");
-    open my $outfh, '>', $out or return;
-     
+    my $_wr = StageStart($_me . " -> WriteResultsText ->");
+
+    open my $outfh, '>', $out or do {
+        PrintError($_wr . " Cannot write $out: $!");
+        StageEnd($_wr);
+        return;
+    };
+
     print $outfh "=============================\n";
     print $outfh " TPROCC WORKLOAD SUMMARY\n";
     print $outfh "=============================\n";
+
     printf $outfh "Elapsed Time (ms): %d\n", $d->{elapsed_ms};
     printf $outfh "NOPM (New Orders/min): %d\n", $d->{nopm};
     printf $outfh "TPM  (Txns/min):       %d\n\n", $d->{tpm};
 
     print $outfh "Primary Transaction: NEWORD\n";
+
     if ($d->{tx}{NEWORD}) {
-        printf $outfh "Calls: %d  Avg(ms): %.3f  Total(ms): %.0f  Ratio: %.3f%%\n",
-            $d->{tx}{NEWORD}{CALLS}, $d->{tx}{NEWORD}{AVG_MS},
-            $d->{tx}{NEWORD}{TOTAL_MS}, $d->{tx}{NEWORD}{RATIO};
+        printf $outfh
+            "Calls: %d  Avg(ms): %.3f  Total(ms): %.0f  Ratio: %.3f%%\n",
+            $d->{tx}{NEWORD}{CALLS},
+            $d->{tx}{NEWORD}{AVG_MS},
+            $d->{tx}{NEWORD}{TOTAL_MS},
+            $d->{tx}{NEWORD}{RATIO};
     }
 
     print $outfh "\nAdditional Transactions\n";
+
     for my $type (qw(PAYMENT DELIVERY OSTAT SLEV)) {
         next unless $d->{tx}{$type};
-        printf $outfh "%-10s Calls: %d  Avg(ms): %.3f  Total(ms): %.0f  Ratio: %.3f%%\n",
-            $type, $d->{tx}{$type}{CALLS}, $d->{tx}{$type}{AVG_MS},
-            $d->{tx}{$type}{TOTAL_MS}, $d->{tx}{$type}{RATIO};
+
+        printf $outfh
+            "%-10s Calls: %d  Avg(ms): %.3f  Total(ms): %.0f  Ratio: %.3f%%\n",
+            $type,
+            $d->{tx}{$type}{CALLS},
+            $d->{tx}{$type}{AVG_MS},
+            $d->{tx}{$type}{TOTAL_MS},
+            $d->{tx}{$type}{RATIO};
+    }
+
+    if ($d->{metrics} && keys %{$d->{metrics}}) {
+        print $outfh "\nSystem Metrics\n";
+
+        WriteMetricSummary(
+            $outfh,
+            'CPU_USR',
+            $d->{metrics}{CPU_USR},
+            '%'
+        );
+
+        WriteMetricSummary(
+            $outfh,
+            'CPU_SYS',
+            $d->{metrics}{CPU_SYS},
+            '%'
+        );
+
+        WriteMetricSummary(
+            $outfh,
+            'CPU_IRQ',
+            $d->{metrics}{CPU_IRQ},
+            '%'
+        );
+
+        WriteMetricSummary(
+            $outfh,
+            'CPU_IDLE',
+            $d->{metrics}{CPU_IDLE},
+            '%'
+        );
+
+        WriteMetricSummary(
+            $outfh,
+            'CPU_BUSY',
+            $d->{metrics}{CPU_BUSY},
+            '%'
+        );
+
+        WriteMetricSummary(
+            $outfh,
+            'IOPS',
+            $d->{metrics}{IOPS},
+            'operations/second'
+        );
+
+        WriteMetricSummary(
+            $outfh,
+            'IO_MBPS',
+            $d->{metrics}{IO_MBPS},
+            'MB/second'
+        );
     }
 
     close $outfh;
+
     StageEnd($_wr);
+    return 1;
+}
+
+sub WriteMetricSummary {
+    my ($outfh, $name, $metric, $unit) = @_;
+
+    return unless defined $outfh;
+    return unless defined $metric && ref $metric eq 'HASH';
+
+    printf $outfh
+        "%-10s Avg: %.2f  Min: %.2f  Max: %.2f  Samples: %d  Unit: %s\n",
+        $name,
+        $metric->{AVG},
+        $metric->{MIN},
+        $metric->{MAX},
+        $metric->{SAMPLES},
+        $unit;
+
     return 1;
 }
 
@@ -3259,15 +3656,14 @@ sub WriteResultsText {
 #           (fh, threads)
 #       and must write all connection and workload parameters using the
 #       canonical sources (options, tsOpt, tsState).
-#     - When caller eq "setup", the thread count is constrained by three
-#       independent limits:
-#           requested thread count
-#           warehouse count
-#           physical core count
-#       The minimum of the three is used.
-#       Contributed-by: Amrendra Kumar <amroo76@gmail.com>
-#       Rationale: prevent schema builder thread explosion on small hosts by
-#       enforcing physical core count as an upper bound during setup.
+#     - The thread count supplied by TAF is authoritative and is passed
+#       through unchanged to HammerDB.
+#     - If the requested thread count exceeds the configured warehouse count,
+#       a warning is emitted, but the thread count is not modified.
+#     - If the requested thread count exceeds the available CPU count,
+#       a warning is emitted, but the thread count is not modified.
+#     - Warehouse and CPU counts are informational safeguards only. They do
+#       not constrain or override the thread count requested by TAF.
 #     - On success, HAMMERDB_TPROCC_CONFIG is updated to point to the
 #       generated file.
 #     - Returns OK on success, ERROR on failure.
@@ -3279,7 +3675,7 @@ sub WriteResultsText {
 # INPUT:
 #     caller       Logical caller name ("setup" or "run").
 #     test         Test identifier (unused).
-#     thread       Requested virtual user count; defaults to 1.
+#     thread       Virtual user count requested by TAF; defaults to 1.
 #     results_dir  Directory where the config file will be written.
 #
 # OUTPUT:
@@ -3300,35 +3696,62 @@ sub WriteTproccConfigFile {
     my $config_path = $results_dir . "tprocc_config.tcl";
     open(my $fh, '>', $config_path) or return ERROR;
 
-    # Resolve requested thread count
+    #---------------------------------------------------------------------
+    # Thread count
+    #
+    # During setup, constrain schema builder threads to the minimum of
+    # requested threads, warehouses, and available CPUs.
+    #
+    # During normal test execution, the thread count supplied by TAF is
+    # authoritative and is not modified here.
+    #---------------------------------------------------------------------
     my $threads = $thread // 1;
-    
-    # Optional override from test suite options
-    my $override = $tsOpt{setup_virtual_user_count};
-    
-    my $wh = $tsState{warehouses} // 1;
-    
-    # Determine CPU count
-    my $cores = `grep -c ^processor /proc/cpuinfo`;
-    chomp $cores;
-    $cores = $cores || 1;
-    
-    if (defined $override && $override =~ /^\d+$/ && $override > 0) {
-    
-        if ($override <= $wh) {
+
+    if ($caller eq 'setup') {
+
+        # Optional override from test suite options
+        my $override = $tsOpt{setup_virtual_user_count};
+
+        my $wh = $tsState{warehouses} // 1;
+
+        # Determine CPU count
+        my $cores = `grep -c ^processor /proc/cpuinfo`;
+        chomp $cores;
+        $cores = $cores || 1;
+
+        if (defined $override && $override =~ /^\d+$/ && $override > 0) {
+
+            if ($override <= $wh) {
+                PrintVerbose($_wc.
+                    " setup_virtual_user_count = $override used directly (<= warehouses).");
+                $threads = $override;
+            }
+            else {
+                PrintWarning($_wc.
+                    " setup_virtual_user_count ($override) exceeds warehouses ($wh); ".
+                    "falling back to min(requested_threads, warehouses, cpu_count).");
+
+                my $limit = $threads;
+                $limit = $wh    if $wh    < $limit;
+                $limit = $cores if $cores < $limit;
+
+                if ($threads > $limit) {
+                    PrintWarning($_wc.
+                        " setup caller: forcing thread count from $threads to $limit ".
+                        "(builder threads <= warehouses and <= cpu_count).");
+                    $threads = $limit;
+                }
+            }
+
+        } else {
+
             PrintVerbose($_wc.
-                " setup_virtual_user_count = $override used directly (<= warehouses).");
-            $threads = $override;
-        }
-        else {
-            PrintWarning($_wc.
-                " setup_virtual_user_count ($override) exceeds warehouses ($wh); ".
-                "falling back to min(requested_threads, warehouses, cpu_count).");
-    
+                " no setup_virtual_user_count set; using min(requested_threads, warehouses, cpu_count).");
+
             my $limit = $threads;
             $limit = $wh    if $wh    < $limit;
             $limit = $cores if $cores < $limit;
-    
+
             if ($threads > $limit) {
                 PrintWarning($_wc.
                     " setup caller: forcing thread count from $threads to $limit ".
@@ -3336,22 +3759,11 @@ sub WriteTproccConfigFile {
                 $threads = $limit;
             }
         }
-    
+
     } else {
-    
+
         PrintVerbose($_wc.
-            " no setup_virtual_user_count set; using min(requested_threads, warehouses, cpu_count).");
-    
-        my $limit = $threads;
-        $limit = $wh    if $wh    < $limit;
-        $limit = $cores if $cores < $limit;
-    
-        if ($threads > $limit) {
-            PrintWarning($_wc.
-                " setup caller: forcing thread count from $threads to $limit ".
-                "(builder threads <= warehouses and <= cpu_count).");
-            $threads = $limit;
-        }
+            " $caller caller: using TAF requested thread count = $threads.");
     }
 
     my $db_type = lc($tsOpt{db_type} // '');
@@ -3360,6 +3772,7 @@ sub WriteTproccConfigFile {
     # Header
     #---------------------------------------------------------------------
     print $fh "# TPROCC Config (Generated by plugin)\n\n";
+
     # HammerDB's dbset prefix for postgres is "pg", not "postgres" (see
     # client_source/hammerdb/HammerDB-6.0/config/database.xml) -- $db_type
     # itself stays 'postgres' below for %conn/%dispatch lookups.
@@ -3370,7 +3783,6 @@ sub WriteTproccConfigFile {
     #---------------------------------------------------------------------
     # Connection method (socket vs TCP) for ALL DB MAKERS
     #---------------------------------------------------------------------
-
     my %conn = (
         mysql => {
             host   => 'mysql_host',
@@ -3408,6 +3820,7 @@ sub WriteTproccConfigFile {
 
     unless (exists $dispatch{$db_type}) {
         PrintError($_wc." Unsupported db_type '$db_type'");
+        close($fh);
         return ERROR;
     }
 
@@ -3434,13 +3847,13 @@ sub WriteTproccConfigFile {
     # Warmup configuration (if enabled)
     #---------------------------------------------------------------------
     if ($tsOpt{warmup_duration}) {
-    
+
         # Normalize warmup duration to seconds
         my $wd = $tsOpt{warmup_duration};
         my $warmup_seconds = ($wd < 60) ? $wd * 60 : $wd;
-    
+
         print $fh "set warmup $warmup_seconds\n";
-    
+
         my $wt = $tsOpt{warmup_threads} // 1;
         print $fh "set warmup_threads $wt\n";
     }

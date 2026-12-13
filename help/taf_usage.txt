@@ -21,6 +21,9 @@ Notes:
     "build-client"                                 => "Build test suite client",
     "build-client-run-tests"                       => "Build client and run tests",
 
+    "build-commits-install-start-db-run-tests"              => "Build list of DB commits, install, start DB and run tests",
+    "build-commits-install-start-db-build-client-run-tests" => "Build db commit, install, start DB, build client code and run tests",
+    
     "install-init-db-exit"                         => "Install software, init DB, exit",
     "install-init-start-db-exit"                   => "Install, init, start DB, exit",
     "install-init-start-db-run-tests"              => "Install, init, start DB, run tests",
@@ -30,6 +33,9 @@ Notes:
     "init-start-db-exit"                           => "Init and start DB then exit",
     "init-start-db-run-tests"                      => "Init and start DB then run tests",
     "init-start-db-build-client-run-tests"         => "Init and start DB, build client, run tests",
+
+    "walk-installs-init-start-db-run-tests"              => "Walk list of installs, init, start DB, run tests, repeat",
+    "walk-installs-init-start-db-build-client-run-tests" => "Walk list of installs, init, start DB, build client, run tests, repeat",
 
     "run-tests"                                    => "Run tests against running DB",
 
@@ -57,6 +63,32 @@ Note: setup-client
    client executables being present. In these cases, "setup-client" ensures
    that the required client executable exists and is available for use before
    test case execution begins.
+   
+Note: Commit Build and Install Walk Actions
+
+   build-commits-install-start-db-run-tests (and build client version)
+       Builds and tests one or more MariaDB source revisions. The configured
+       revision may be an explicit commit, a release tag, or "latest".
+
+       When taf.commits=latest, taf.build_branch identifies the source branch.
+       TAF builds the current remote HEAD of that branch and tests the exact
+       resolved commit.
+
+       For each source revision, TAF builds the source, installs the resulting
+       database software, initializes and starts the database, (builds client), 
+       runs the configured tests, shuts down the database, then advances to
+       the next revision. (see: taf.commits below)
+
+   walk-installs-init-start-db-run-tests (and build client version)
+       Walks a comma-delimited list of existing database software installs.
+       For each install, TAF makes the install active, initializes and starts
+       the database, (builds client), runs the configured tests, shuts down
+       the database, then advances to the next install.
+
+   These actions complement each other. build-commits-install-run-tests builds
+   and tests source revisions, while walk-installs-init-start-db-run-tests can
+   later revisit selected installs for additional testing, instrumentation,
+   or profiling without rebuilding them. (see: taf.installs_to_walk below)
 
 ## Main TAF Driver ##
 
@@ -182,6 +214,21 @@ Note: setup-client
    P = taf.ignore_running_db_process={true/false}
                    : Skip checking for db process already running
                    : Default(false)
+
+   O = --installs-to-walk=<install1,install2,...>
+   P = taf.installs_to_walk=<install1,install2,...>
+                   : Comma-delimited list of existing database software
+                   : installations to walk.
+                   : Used by:
+                   :   walk-installs-init-start-db-run-tests
+                   : Relative install names are resolved under TAF's
+                   : database software installs directory.
+                   : Absolute install paths may also be used.
+                   : Each install is activated, initialized, started,
+                   : tested, shut down, then TAF advances to the next install.
+                   : Example:
+                   :   mariadb-125d3,mariadb-10.4.5-linux-64-glibc,mariadb-14aa3
+                   : Default(null)
 
    O = --instances=<int>
    P = taf.instances=<int>
@@ -374,6 +421,8 @@ Note: setup-client
                    : Convert duration into request count.
                    : Default(false)
 
+  {Script Execution Hooks}
+
    O = --exec-script-file-before-db-start=<path/to/script/file>
    P = taf.exec_script_file_before_db_start=<path/to/script/file>
                    : Execute standalone script before the database is started.
@@ -399,18 +448,6 @@ Note: setup-client
                    : Output is written to the current iteration's sub-results directory.
                    : Default(null)
 
-    O = --exec-sql-file-before-test-setup=<path/to/sql/file>
-    P = taf.exec_sql_file_before_test_setup=<path/to/sql/file>
-                   : Execute SQL file before TestSetup is invoked.
-                   : Output is written to the first sub-results directory.
-                   : Default(null)
-
-    O = --exec-sql-file-after-test-setup=<path/to/sql/file>
-    P = taf.exec_sql_file_after_test_setup=<path/to/sql/file>
-                   : Execute SQL file after TestSetup completes and before TestRun begins.
-                   : Output is written to the first sub-results directory.
-                   : Default(null)
-
     O = --exec-script-file-before-tests=<path/to/script/file>
     P = taf.exec_script_file_before_tests=<path/to/script/file>
                    : Execute standalone script before the full test sequence begins.
@@ -424,6 +461,44 @@ Note: setup-client
                    : Runs after TestRun and TestFinish have fully completed.
                    : Output is written to the main results directory.
                    : Default(null)
+
+  {SQL Execution Hooks}
+
+   O = --exec-sql-file-before-run-iter=<path/to/sql/file>
+   P = taf.exec_sql_file_before_run_iter=<path/to/sql/file>
+                   : Execute SQL file immediately before each measured
+                   : test iteration begins.
+                   : Output is written to the current iteration's
+                   : sub-results directory.
+                   : Useful for resetting instrumentation immediately
+                   : before measurement.
+                   : Default(null)
+
+   O = --exec-sql-file-after-run-iter=<path/to/sql/file>
+   P = taf.exec_sql_file_after_run_iter=<path/to/sql/file>
+                   : Execute SQL file immediately after each measured
+                   : test iteration completes.
+                   : Output is written to the current iteration's
+                   : sub-results directory.
+                   : Useful for collecting post-iteration diagnostic
+                   : and performance data.
+                   : Default(null)
+
+
+    O = --exec-sql-file-before-test-setup=<path/to/sql/file>
+    P = taf.exec_sql_file_before_test_setup=<path/to/sql/file>
+                   : Execute SQL file before TestSetup is invoked.
+                   : Output is written to the first sub-results directory.
+                   : Default(null)
+
+    O = --exec-sql-file-after-test-setup=<path/to/sql/file>
+    P = taf.exec_sql_file_after_test_setup=<path/to/sql/file>
+                   : Execute SQL file after TestSetup completes and before TestRun begins.
+                   : Output is written to the first sub-results directory.
+                   : Default(null)
+
+
+
 
   {Database}
 
@@ -760,34 +835,63 @@ Note: setup-client
                    : Enable verbose diagnostic snapshots during rest
                    : detection. Intended for troubleshooting only.
                    : Default(false)
+ 
+{Build Commits}
 
-   {TAF Backend}
+   O = --commits=<revision1,revision2,...>
+   P = taf.commits=<revision1,revision2,...>
+                   : Comma-delimited list of database source revisions to build
+                   : and test.
+                   : Used by:
+                   :   build-commits-install-run-tests
+                   :   "build-commits-install-build-client-run-tests
+                   : A revision may be an explicit commit, release tag, or
+                   : "latest".
+                   : For each revision, TAF builds the source, installs and
+                   : initializes the resulting database software, starts the
+                   : database, runs the configured tests, shuts down the
+                   : database, then advances to the next revision.
+                   : Examples:
+                   :   1bf9e1a79af,db94f391be4e
+                   :   mariadb-12.3.4
+                   :   latest
+                   : Default(undef)
 
-   O = --results-threshold-warning-pct=<int>
-   P = taf.results_threshold_warning_pct=<int>
-                   : Percentage regression that triggers a WARNING classification.
-                   : Applied per‑thread when comparing candidate vs baseline.
-                   : Default(3)
+   O = --build-branch=<branch>
+   P = taf.build_branch=<branch>
+                   : Source branch used when taf.commits=latest.
+                   : TAF builds the current remote HEAD of the requested branch.
+                   : Ignored when taf.commits specifies an explicit commit,
+                   : release tag, or other Git revision.
+                   : Example:
+                   :   taf.build_branch=12.3
+                   :   taf.commits=latest
+                   : Default(null)
 
-   O = --results-threshold-fail-pct=<int>
-   P = taf.results_threshold_fail_pct=<int>
-                   : Percentage regression that triggers a FAIL/REGRESSION.
-                   : Applied per‑thread; any failing thread sets overall status.
-                   : Default(5)
+   O = --build-packages-output-directory=<path>
+   P = taf.build_packages_output_directory=<path>
+                   : Directory where completed source-build install packages
+                   : are written.
+                   : Default(null)
 
-   O = --results-threshold-gain-pct=<int>
-   P = taf.results_threshold_gain_pct=<int>
-                   : Percentage improvement that triggers a GAIN classification.
-                   : Applied per‑thread; largest gain becomes dominant.
-                   : Default(5)
+   O = --commit-build-logs-directory=<path>
+   P = taf.commit_build_logs_directory=<path>
+                   : Directory where per-build builder logs are written.
+                   : One builder log is created for each source revision.
+                   : Default(null)
 
-   O = --results-iteration-allowed-duration-drift-pct=<int>
-   P = taf.results_iteration_allowed_duration_drift_pct=<int>
-                   : Allowed percentage drift in iteration duration when
-                   : validating baseline compatibility.
-                   : Duration is NOT hashed; drift is checked per thread group.
-                   : Default(10)
+   O = --commit-build-script=<path/to/builder>
+   P = taf.commit_build_script=<path/to/builder>
+                   : External source builder script used to build each
+                   : database source revision.
+                   : Default(null)
 
+   O = --database-source-directory=<path>
+   P = taf.database_source_directory=<path>
+                   : Database source repository used by the configured
+                   : source builder.    
+                   : Default(null)
+                   
    {Profiling}
 
    O = --profiler-enabled
@@ -853,7 +957,34 @@ Note: setup-client
                    : profiler module.
                    : Default(false)
 
-   {Directory Maintenance}
+  {TAF Backend}
+
+   O = --results-threshold-warning-pct=<int>
+   P = taf.results_threshold_warning_pct=<int>
+                   : Percentage regression that triggers a WARNING classification.
+                   : Applied per‑thread when comparing candidate vs baseline.
+                   : Default(3)
+
+   O = --results-threshold-fail-pct=<int>
+   P = taf.results_threshold_fail_pct=<int>
+                   : Percentage regression that triggers a FAIL/REGRESSION.
+                   : Applied per‑thread; any failing thread sets overall status.
+                   : Default(5)
+
+   O = --results-threshold-gain-pct=<int>
+   P = taf.results_threshold_gain_pct=<int>
+                   : Percentage improvement that triggers a GAIN classification.
+                   : Applied per‑thread; largest gain becomes dominant.
+                   : Default(5)
+
+   O = --results-iteration-allowed-duration-drift-pct=<int>
+   P = taf.results_iteration_allowed_duration_drift_pct=<int>
+                   : Allowed percentage drift in iteration duration when
+                   : validating baseline compatibility.
+                   : Duration is NOT hashed; drift is checked per thread group.
+                   : Default(10)
+
+  {Directory Maintenance}
 
    O = --purge-archive
                    : Purge archive directory based on retention policy.
