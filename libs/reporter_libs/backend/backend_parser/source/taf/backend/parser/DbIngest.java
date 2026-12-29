@@ -329,7 +329,7 @@ public class DbIngest {
         byte[] digest = md.digest(sb.toString().getBytes("UTF-8"));
 
         StringBuilder hex = new StringBuilder();
-        for (byte b : dig	est) {
+        for (byte b : digest) {
             hex.append(String.format("%02x", b));
         }
 
