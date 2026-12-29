@@ -3,7 +3,7 @@ package TAF::ActionWrappers;
 # TAF::ActionWrappers
 #
 # Created: December 2025
-# Last Modified: November 2026
+# Last Modified: December 2026
 #
 # This file is part of the Test Automation Framework (TAF).
 # Copyright (c) 2025-2026 MariaDB Foundation and Jonathan "jeb" Miller
@@ -81,7 +81,7 @@ package TAF::ActionWrappers;
 #     - This module intentionally contains no business logic; it is a pure
 #       orchestration layer.
 #############################################################################
-our $VERSION = '5.0';
+our $VERSION = '5.1';
 #-------------------------------------------------------------------------------
 #                            Imports
 #-------------------------------------------------------------------------------
@@ -371,6 +371,7 @@ sub BuildInstallInitStartDbRunTests {
 
         # Each commit begins a new test lifecycle.
         $ctx->{state}->{initial_test_setup_done} = FALSE;
+        $ctx->{state}->{restore_created}         = FALSE;
 
         # A new database software installation is now active.
         # Invalidate state resolved or loaded for the previous installation.
@@ -452,6 +453,7 @@ sub BuildBothServerClientInstallInitDBRunTests {
 
         # Each commit begins a new test lifecycle.
         $ctx->{state}->{initial_test_setup_done} = FALSE;
+        $ctx->{state}->{restore_created}         = FALSE;
 
         # A new database software installation is now active.
         # Invalidate state resolved or loaded for the previous installation.
@@ -548,6 +550,7 @@ sub WalkInstallsInitStartDbRunTests {
 
         # Each install begins a new test lifecycle.
         $ctx->{state}->{initial_test_setup_done} = FALSE;
+        $ctx->{state}->{restore_created}         = FALSE;
 
         # A different database software installation is becoming active.
         # Invalidate state resolved or loaded for the previous installation.
@@ -640,6 +643,7 @@ sub WalkInstallsInitStartDbBuildClientRunTests {
 
         # Each install begins a new test lifecycle.
         $ctx->{state}->{initial_test_setup_done} = FALSE;
+        $ctx->{state}->{restore_created}         = FALSE;
 
         # A different database software installation is becoming active.
         # Invalidate state resolved or loaded for the previous installation.
