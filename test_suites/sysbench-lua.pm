@@ -2,7 +2,7 @@
 # sysbench-lua.pm - Sysbench Lua + BMK Test Suite for TAF
 #
 # Created: September 2025
-# Last Modified: November 2026
+# Last Modified: December 2026
 #
 # This file is part of the Test Automation Framework (TAF).
 # Copyright (c) 2025-2026 MariaDB Foundation and Jonathan "jeb" Miller
@@ -81,7 +81,7 @@
 ## --------------------------------------------------------------------------
 our $properties_prefix = "sysbench_lua";
 our $ts_version        = 5;
-our $ts_revision       = 0;
+our $ts_revision       = 1;
 our $ts_type           = "benchmark";
 our $client_version    = "Sysbench-1.0";
 our $ctx               = undef;
@@ -3216,6 +3216,14 @@ sub ResolveClientCpuAffinity {
     }
 
     my $val = $tsOpt{client_cpu_affinity};
+    
+    # Already resolved during a previous installation.
+    # TAF may reuse the test suite across multiple database installations.
+    if (ref($val) eq 'ARRAY') {
+        PrintVerbose($contextTag . " client_cpu_affinity already resolved: "
+            . join(",", @$val));
+        return OK;
+    }
 
     # Validate basic pattern: digits, ranges, commas
     unless ($val =~ /^(\d+(-\d+)?)(,(\d+(-\d+)?))*$/) {

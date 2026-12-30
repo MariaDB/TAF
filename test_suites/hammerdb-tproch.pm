@@ -2,8 +2,8 @@
 # hammerdb-tproch.pm - HammerDB TPROCH Test Suite for TAF
 #
 # Created: October 2025
-# Last Modified: August 2026
-# Version: 4.0
+# Last Modified: December 2026
+# Version: 5.1
 #
 # This file is part of the Test Automation Framework (TAF).
 # Copyright (c) 2025-2026 MariaDB Foundation and Jonathan "jeb" Miller
@@ -92,8 +92,8 @@
 ## Metadata
 ## --------------------------------------------------------------------------
 our $properties_prefix = "hammerdb_tproch";
-our $ts_version        = 4;
-our $ts_revision       = 0;
+our $ts_version        = 5;
+our $ts_revision       = 1;
 
 # Additional metadata (example placeholders, expand as needed)
 our $ts_type           = "benchmark";
@@ -3150,6 +3150,14 @@ sub ResolveClientCpuAffinity {
     }
 
     my $val = $tsOpt{client_cpu_affinity};
+    
+    # Already resolved during a previous installation.
+    # TAF may reuse the test suite across multiple database installations.
+    if (ref($val) eq 'ARRAY') {
+        PrintVerbose($contextTag . " client_cpu_affinity already resolved: "
+            . join(",", @$val));
+        return OK;
+    }
 
     # Validate basic pattern: digits, ranges, commas
     unless ($val =~ /^(\d+(-\d+)?)(,(\d+(-\d+)?))*$/) {
